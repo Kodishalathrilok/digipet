@@ -28,6 +28,14 @@ const FILLER: &[&str] = &[
     "cat", "kitty", "please", "can", "you", "could", "would", "hey", "ok", "okay", "now", "the",
     "a", "an", "my", "me", "for", "and", "it", "that", "this", "some", "just", "go", "i", "want",
     "need", "up", "over", "here", "there", "thing", "file", "one",
+    // Greetings, for a reason worth recording. Whisper does not return an
+    // empty transcript when handed near-silence -- it invents fluent speech,
+    // and a leading greeting is its favourite. Saying "fetch my files" into a
+    // microphone that was still opening produced "Hello, fetch my files", and
+    // without these the query became `hello files` rather than `files`.
+    // Nobody names a file after a greeting, so dropping them costs nothing and
+    // absorbs the most common hallucination.
+    "hello", "hi", "hiya", "yo",
 ];
 
 /// Verbs that mean "deliver this to me".

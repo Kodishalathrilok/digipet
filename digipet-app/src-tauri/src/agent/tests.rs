@@ -412,6 +412,25 @@ fn filler_and_destination_words_are_stripped_from_the_query() {
     }
 }
 
+/// Whisper hallucinates a greeting onto leading silence often enough that it
+/// has to be handled, not just noted. This is the exact transcript observed on
+/// a real microphone when the user said only "fetch my files".
+#[test]
+fn a_hallucinated_greeting_does_not_pollute_the_search() {
+    let action = MockAgentProvider::new()
+        .decide(&ctx("Hello, fetch my files."))
+        .unwrap();
+    match action {
+        AgentAction::ToolCall {
+            call: ToolCall::SearchFiles(args),
+        } => assert_eq!(
+            args.query, "files",
+            "a greeting Whisper invented must not become a search term"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn a_named_file_type_becomes_a_filter() {
     let action = MockAgentProvider::new()
