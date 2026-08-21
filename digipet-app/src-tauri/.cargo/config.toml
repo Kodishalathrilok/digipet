@@ -1,0 +1,25 @@
+# Build prerequisites for the whisper.cpp bindings.
+#
+# whisper-rs-sys generates its FFI bindings with bindgen at build time, which
+# needs libclang. Building DigiPet therefore needs, beyond Rust itself:
+#
+#   - Visual Studio Build Tools 2022 (MSVC)
+#   - cmake on PATH -- VS ships one at
+#     Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin
+#   - LLVM, for libclang.dll  (winget install LLVM.LLVM)
+#
+# It looks like the first two are avoidable: the crate ships a pregenerated
+# src/bindings.rs and honours WHISPER_DONT_GENERATE_BINDINGS to use it. They
+# are not. That file was generated on Linux -- it carries layout assertions
+# about glibc's `_IO_FILE`, which fail to compile against the MSVC CRT:
+#
+#   error[E0080]: attempt to compute `208_usize - 216_usize`, which would
+#   overflow --> ["Size of _IO_FILE"][size_of::<_IO_FILE>() - 216usize]
+#
+# So the shipped bindings are not a Windows fallback, and setting that variable
+# trades a clear "libclang not found" for a confusing arithmetic overflow.
+# Recorded here so the next person does not rediscover it.
+#
+# LIBCLANG_PATH is set below only if LLVM landed somewhere bindgen does not
+# search by default; the standard winget install location is found
+# automatically and needs no entry here.

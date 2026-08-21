@@ -31,6 +31,18 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 # Filesystem change notifications. Event-driven; no polling loop.
 notify = "8"
+# Local speech recognition. Statically links whisper.cpp into this binary --
+# no sidecar process, no service, no network. Default features only: the GPU
+# backends (cuda/vulkan/metal) are deliberately off, since this targets a CPU
+# with AVX2 and no discrete GPU.
+#
+# Building it needs cmake and MSVC on PATH. cmake ships inside VS Build Tools
+# at Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin.
+whisper-rs = { version = "0.16", default-features = false }
+# One-shot HTTPS for fetching the speech model on first use, and nothing else.
+# Blocking and small: the alternative clients pull an async runtime in for a
+# single download. rustls rather than native-tls so there is no OpenSSL.
+ureq = "3"
 
 
 [target.'cfg(windows)'.dependencies]
@@ -43,6 +55,12 @@ version = "0.62"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    # Voice input. Speech is the recogniser (SAPI); Audio is used only to
+    # count capture devices before opening one. Variant is a dependency of the
+    # SPPHRASE layout, which carries the recogniser's confidence value.
+    "Win32_Media_Speech",
+    "Win32_Media_Audio",
+    "Win32_System_Variant",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",

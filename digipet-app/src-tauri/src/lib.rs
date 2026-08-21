@@ -11,6 +11,7 @@
 //! place to put settings UI later -- but it creates no visible window, so no
 //! WebView2 compositing happens at all.
 
+mod agent;
 mod delivery;
 mod files;
 mod known_folders;
@@ -18,11 +19,16 @@ mod platform;
 mod projects;
 mod safepath;
 mod sprites;
+#[cfg(test)]
+mod testsupport;
+mod voice;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use agent::engine::{AgentEngine, AuditEntry};
+use agent::models::AgentOutcome;
 use delivery::manager::DeliveryManager;
 use delivery::models::{
     DeliveryDestination, DeliveryJob, DeliveryOperation, DeliveryStatus, FetchOutcome,
@@ -37,6 +43,9 @@ use projects::models::ProjectMeta;
 use safepath::Policy;
 use serde::Serialize;
 use sprites::SpriteBank;
+use voice::model::ModelStatus;
+use voice::models::{VoiceCapabilities, VoiceCommandResult, VoiceState};
+use voice::VoiceService;
 
 pub struct AppState {
     overlay: Arc<dyn Overlay>,
@@ -52,6 +61,12 @@ pub struct AppState {
     confirming: AtomicBool,
     /// Owns the delivery FSM. None when the index is unavailable.
     delivery: Option<Arc<DeliveryManager>>,
+    /// Turns a sentence into tool calls. None when the index is unavailable,
+    /// since every tool it can call needs the index.
+    agent: Option<Arc<AgentEngine>>,
+    /// Push-to-talk. Present even where speech is unavailable, so the app can
+    /// report *why* rather than the commands simply not existing.
+    voice: Option<Arc<VoiceService>>,
     /// Keeps the watcher alive for the process lifetime; dropped on exit.
     _watcher: Mutex<Option<Arc<Mutex<Option<files::watcher::FsWatcher>>>>>,
 }
@@ -195,6 +210,140 @@ fn mock_fetch_file(
     delivery::mock_agent::fetch(&manager(&state)?, db, &query, DeliveryDestination::Desktop)
 }
 
+/// Ask the agent to do something, in text.
+///
+/// The voice path funnels into the same call, so anything reachable by speech
+/// is reachable by typing and vice versa -- there is no spoken-only capability
+/// and no hidden second entry point into the tool router.
+#[tauri::command]
+fn agent_request(
+    state: tauri::State<'_, Arc<AppState>>,
+    request: String,
+) -> Result<AgentOutcome, String> {
+    let agent = state.agent.as_ref().ok_or("file index unavailable")?;
+    Ok(agent.handle(&request))
+}
+
+/// The names of every tool the agent can call, for display.
+///
+/// Worth exposing: a user who wants to know what the thing on their desktop is
+/// allowed to do should be able to see the whole list, and the whole list is
+/// short.
+#[tauri::command]
+fn agent_tools() -> Vec<ToolDescription> {
+    agent::tools::catalog()
+        .into_iter()
+        .map(|spec| ToolDescription {
+            name: spec.name.as_str(),
+            summary: spec.summary,
+            arguments: spec.arguments,
+            changes_things: spec.name.is_mutating(),
+        })
+        .collect()
+}
+
+#[derive(Serialize, Clone)]
+struct ToolDescription {
+    name: &'static str,
+    summary: &'static str,
+    arguments: &'static str,
+    /// True for the two tools that alter anything, so a UI can show them
+    /// differently from the four that only look.
+    changes_things: bool,
+}
+
+/// Recent tool calls and their outcomes.
+#[tauri::command]
+fn agent_audit(state: tauri::State<'_, Arc<AppState>>) -> Vec<AuditEntry> {
+    state
+        .agent
+        .as_ref()
+        .map(|a| a.audit_trail())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn voice_capabilities(state: tauri::State<'_, Arc<AppState>>) -> Option<VoiceCapabilities> {
+    state.voice.as_ref().map(|v| v.capabilities())
+}
+
+#[tauri::command]
+fn voice_state(state: tauri::State<'_, Arc<AppState>>) -> VoiceState {
+    state
+        .voice
+        .as_ref()
+        .map(|v| v.state())
+        .unwrap_or(VoiceState::Unavailable)
+}
+
+/// Push-to-talk down. The microphone opens here and nowhere else.
+#[tauri::command]
+fn voice_start(state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    let v = state.voice.as_ref().ok_or("voice unavailable")?;
+    v.start_listening().map_err(|e| e.to_string())
+}
+
+/// Push-to-talk up: transcribe, then act on what was heard.
+///
+/// `async` plus `spawn_blocking` on purpose. A synchronous Tauri command runs
+/// on the main thread, and Whisper inference takes the better part of a second
+/// -- long enough to stall the event loop and, with it, the window that owns
+/// the cat. This hands the work to a blocking worker and awaits it.
+#[tauri::command]
+async fn voice_stop(state: tauri::State<'_, Arc<AppState>>) -> Result<VoiceCommandResult, String> {
+    let v = state.voice.clone().ok_or("voice unavailable")?;
+    tauri::async_runtime::spawn_blocking(move || v.stop_listening().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("transcription task failed: {e}"))?
+}
+
+/// Whether the speech model is installed, and where it should go.
+///
+/// Also reports live download progress, so a UI polls this one command instead
+/// of needing a second channel for it.
+#[tauri::command]
+fn voice_model_status(state: tauri::State<'_, Arc<AppState>>) -> Option<ModelStatus> {
+    state.voice.as_ref().map(|v| v.model_status())
+}
+
+/// Fetch the speech model. Only ever called from an explicit user action --
+/// nothing in startup or in pressing talk reaches this.
+#[tauri::command]
+fn voice_model_download(state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    let v = state.voice.as_ref().ok_or("voice unavailable")?;
+    v.download_model().map_err(|e| e.to_string())
+}
+
+/// Throw away a half-finished download so a retry starts clean.
+#[tauri::command]
+fn voice_model_clear(state: tauri::State<'_, Arc<AppState>>) {
+    if let Some(v) = state.voice.as_ref() {
+        v.clear_model_download();
+    }
+}
+
+/// Whether the held press has hit the 30-second cap.
+///
+/// A UI polls this while the talk control is down and calls `voice_stop` when
+/// it turns true, so a long utterance is transcribed at the cap rather than
+/// silently truncated and left waiting for a release.
+#[tauri::command]
+fn voice_should_auto_stop(state: tauri::State<'_, Arc<AppState>>) -> bool {
+    state
+        .voice
+        .as_ref()
+        .map(|v| v.should_auto_stop())
+        .unwrap_or(false)
+}
+
+/// Let go without acting -- the user changed their mind mid-sentence.
+#[tauri::command]
+fn voice_cancel(state: tauri::State<'_, Arc<AppState>>) {
+    if let Some(v) = state.voice.as_ref() {
+        v.cancel();
+    }
+}
+
 #[tauri::command]
 fn set_state(state: tauri::State<'_, Arc<AppState>>, name: String) -> Result<(), String> {
     let s = match name.as_str() {
@@ -327,6 +476,24 @@ pub fn run() {
         .clone()
         .map(|db| DeliveryManager::new(db, overlay.clone(), roots_shared.clone()));
 
+    // The agent needs the index and the delivery manager and nothing else.
+    // Without an index there are no tools worth calling, so it is absent
+    // rather than present-and-broken.
+    let agent = match (db.clone(), delivery.clone()) {
+        (Some(db), Some(mgr)) => Some(agent::build_default(db, mgr)),
+        _ => None,
+    };
+    // Voice is built even when speech turns out to be unavailable: the service
+    // reports the reason, which is more useful than the commands vanishing.
+    let voice = agent.clone().map(VoiceService::new);
+    if let Some(a) = &agent {
+        eprintln!(
+            "[agent] provider={} tools={}",
+            a.provider_name(),
+            agent::tools::ALL.len()
+        );
+    }
+
     let state = Arc::new(AppState {
         overlay: overlay.clone(),
         db: db.clone(),
@@ -334,6 +501,8 @@ pub fn run() {
         roots: roots_shared.clone(),
         confirming: AtomicBool::new(false),
         delivery,
+        agent,
+        voice,
         _watcher: Mutex::new(None),
     });
 
@@ -366,7 +535,9 @@ pub fn run() {
                 &query,
                 delivery::models::DeliveryDestination::Desktop,
             ) {
-                Ok(FetchOutcome::Started { delivery_id, name, .. }) => {
+                Ok(FetchOutcome::Started {
+                    delivery_id, name, ..
+                }) => {
                     eprintln!("[mock] selected {name}, delivery {delivery_id}");
                     let mut last = String::new();
                     for _ in 0..300 {
@@ -398,6 +569,101 @@ pub fn run() {
                 Err(e) => eprintln!("[mock] error: {e}"),
             }
         });
+    }
+
+    // Development harness for STEP 6. There is still no frontend in this
+    // build, so these stand in for the buttons a UI would have.
+    //
+    //   DIGIPET_AGENT="fetch my resume"   one text request, then report
+    //   DIGIPET_VOICE=1                   push-to-talk from the console
+    //
+    // Both wait for the index first rather than racing it, and both go through
+    // exactly the same calls the Tauri commands do.
+    if let Some(v) = state.voice.clone() {
+        let text = std::env::var("DIGIPET_AGENT").ok();
+        let ptt = std::env::var("DIGIPET_VOICE").as_deref() == Ok("1");
+        if text.is_some() || ptt {
+            let idx = index.clone();
+            std::thread::spawn(move || {
+                for _ in 0..600 {
+                    if matches!(
+                        idx.snapshot().state,
+                        files::models::IndexState::Complete | files::models::IndexState::Failed
+                    ) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                if std::env::var("DIGIPET_FETCH_MODEL").as_deref() == Ok("1") {
+                    let m = v.model_status();
+                    eprintln!(
+                        "[voice] model {} is {:?}; requesting download ({} MB) into {}",
+                        m.model.name,
+                        m.state,
+                        m.model.approx_bytes / 1_000_000,
+                        m.directory
+                    );
+                    match v.download_model() {
+                        Ok(()) => {
+                            let mut last = String::new();
+                            for _ in 0..1800 {
+                                let st = v.model_status().state;
+                                let now = format!("{st:?}");
+                                if now != last {
+                                    eprintln!("[voice] {now}");
+                                    last = now;
+                                }
+                                if !matches!(st, voice::model::ModelState::Downloading { .. }) {
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(500));
+                            }
+                        }
+                        Err(e) => eprintln!("[voice] download refused: {e}"),
+                    }
+                }
+                if let Some(t) = text {
+                    eprintln!("[agent] request {t:?}");
+                    let r = v.handle_text(&t);
+                    eprintln!("[agent] outcome {:?}", r.outcome);
+                }
+                if ptt {
+                    let caps = v.capabilities();
+                    eprintln!("[voice] {caps:?}");
+                    let m = v.model_status();
+                    eprintln!("[voice] model {:?} in {}", m.state, m.directory);
+                    if !caps.available {
+                        return;
+                    }
+                    // Enter to start talking, Enter again to stop: the console
+                    // equivalent of holding a button down.
+                    loop {
+                        eprintln!("[voice] press Enter to START listening (Ctrl+C to quit)");
+                        let mut line = String::new();
+                        if std::io::stdin().read_line(&mut line).is_err() {
+                            return;
+                        }
+                        if let Err(e) = v.start_listening() {
+                            eprintln!("[voice] start failed: {e}");
+                            continue;
+                        }
+                        eprintln!("[voice] listening -- speak, then press Enter to STOP");
+                        line.clear();
+                        if std::io::stdin().read_line(&mut line).is_err() {
+                            v.cancel();
+                            return;
+                        }
+                        match v.stop_listening() {
+                            Ok(r) => eprintln!(
+                                "[voice] heard {:?} (confidence {:?}) -> {:?}",
+                                r.transcript, r.confidence, r.outcome
+                            ),
+                            Err(e) => eprintln!("[voice] {e}"),
+                        }
+                    }
+                }
+            });
+        }
     }
 
     // Hold the watcher for the process lifetime; dropping it stops the thread.
@@ -532,6 +798,18 @@ pub fn run() {
             complete_delivery,
             cancel_delivery,
             mock_fetch_file,
+            agent_request,
+            agent_tools,
+            agent_audit,
+            voice_capabilities,
+            voice_state,
+            voice_start,
+            voice_stop,
+            voice_cancel,
+            voice_should_auto_stop,
+            voice_model_status,
+            voice_model_download,
+            voice_model_clear,
             set_state
         ])
         .build(tauri::generate_context!())
