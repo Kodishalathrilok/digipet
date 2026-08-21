@@ -787,7 +787,7 @@ fn manual_microphone_levels() {
         }
     };
     eprintln!("opened in {} ms", began.elapsed().as_millis());
-    eprintln!("Listening... (3s of whatever the room sounds like)");
+    eprintln!("Listening... SPEAK NOW for 3 seconds (say anything, normally)");
     std::thread::sleep(std::time::Duration::from_secs(3));
 
     let samples = match capture.finish() {
@@ -802,10 +802,20 @@ fn manual_microphone_levels() {
     let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt();
     let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
 
+    // Decibels relative to full scale, because linear amplitudes are hard to
+    // judge: 0.001 and 0.06 look similarly small and are 36 dB apart.
+    let db = |v: f32| {
+        if v <= 0.0 {
+            f32::NEG_INFINITY
+        } else {
+            20.0 * v.log10()
+        }
+    };
+
     eprintln!("samples : {} (expected around {expected})", samples.len());
     eprintln!("rate    : {} Hz mono", super::capture::SAMPLE_RATE);
-    eprintln!("rms     : {rms:.5}");
-    eprintln!("peak    : {peak:.5}");
+    eprintln!("rms     : {rms:.5}  ({:.0} dBFS)", db(rms));
+    eprintln!("peak    : {peak:.5}  ({:.0} dBFS)", db(peak));
 
     assert!(
         !samples.is_empty(),
@@ -818,9 +828,39 @@ fn manual_microphone_levels() {
         "captured {} samples in 3s, expected around {expected} -- the stream stalled",
         samples.len()
     );
-    if peak == 0.0 {
-        eprintln!("\nWARNING: every sample is silent. The device is open but the");
-        eprintln!("microphone is muted or delivering nothing.");
+
+    // The verdict, in words. A number alone does not tell anyone whether their
+    // microphone is usable, and "the transcript is wrong" is what a too-quiet
+    // signal looks like from the outside -- Whisper hallucinates confidently on
+    // near-silence rather than reporting nothing.
+    eprintln!();
+    match peak {
+        p if p == 0.0 => {
+            eprintln!("SILENT -- the device is open but delivering nothing at all.");
+            eprintln!("The microphone is muted, or Windows is denying access.");
+        }
+        p if p < 0.01 => {
+            eprintln!("FAR TOO QUIET -- peak is {:.0} dBFS.", db(p));
+            eprintln!("Speech needs roughly -20 to -6 dBFS to transcribe. At this");
+            eprintln!("level Whisper will invent plausible sentences from noise.");
+            eprintln!("Either nobody spoke during those 3 seconds, or the input");
+            eprintln!("level is far too low -- check Settings > System > Sound >");
+            eprintln!("Input, raise the volume, and confirm the right device is");
+            eprintln!("selected as default.");
+        }
+        p if p < 0.05 => {
+            eprintln!(
+                "QUIET -- peak {:.0} dBFS. Usable but marginal; expect",
+                db(p)
+            );
+            eprintln!("mistakes on unusual words. Raise the input level or move");
+            eprintln!("closer to the microphone.");
+        }
+        p if p > 0.99 => {
+            eprintln!("CLIPPING -- the signal is hitting full scale and distorting.");
+            eprintln!("Lower the input level.");
+        }
+        p => eprintln!("GOOD -- peak {:.0} dBFS is a healthy speech level.", db(p)),
     }
 }
 
@@ -991,6 +1031,25 @@ fn manual_push_to_talk() {
             .map(|m| format!("  model: {m}"))
             .unwrap_or_default()
     );
+    // Why, not just what. Landing on SAPI without being told the reason turns
+    // a one-line configuration problem into a debugging session -- the engine
+    // still answers, just badly, so the symptom looks like poor recognition
+    // rather than the wrong engine.
+    if let Some(reason) = &selection.whisper_error {
+        eprintln!("whisper  : UNAVAILABLE -- {reason}");
+        eprintln!("model dir: {:?}", super::model::models_dir());
+        eprintln!(
+            "expected : {:?}",
+            super::model::model_path(super::model::configured_spec())
+        );
+        eprintln!(
+            "on disk  : {:?}",
+            super::model::inspect(super::model::configured_spec())
+        );
+        if let Ok(v) = std::env::var("DIGIPET_STT") {
+            eprintln!("DIGIPET_STT is set to {v:?} in this shell");
+        }
+    }
     if let Err(e) = provider.check() {
         eprintln!("unavailable: {e}");
         return;

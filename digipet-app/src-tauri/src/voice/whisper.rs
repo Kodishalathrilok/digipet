@@ -144,6 +144,15 @@ impl WhisperStt {
             .map_err(|_| VoiceError::Platform("speech model lock poisoned".into()))?;
 
         if guard.is_none() {
+            // whisper.cpp and ggml print a hundred lines of tensor shapes and
+            // per-token probabilities straight to stderr on every load and
+            // every transcription. That is somebody's debugging session, not
+            // DigiPet's log, and it buries the one line a user cares about.
+            // The hook routes it into `log`; with no logging backend compiled
+            // in, that means it goes nowhere.
+            static QUIET: std::sync::Once = std::sync::Once::new();
+            QUIET.call_once(whisper_rs::install_logging_hooks);
+
             let began = Instant::now();
             let path = self.path.to_string_lossy().to_string();
             let ctx = WhisperContext::new_with_params(&path, WhisperContextParameters::default())

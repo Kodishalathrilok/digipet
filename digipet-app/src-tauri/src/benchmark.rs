@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use crate::agent::mock::MockAgentProvider;
 use crate::agent::models::{AgentAction, AgentContext, ToolCall, ToolResultSummary, TurnRecord};
 use crate::agent::provider::AgentProvider;
-use crate::agent::router::{self, ToolRouter};
+use crate::agent::router::ToolRouter;
 use crate::testsupport::{harness, Harness};
 use crate::voice::model;
 use crate::voice::whisper::WhisperStt;
