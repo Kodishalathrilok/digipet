@@ -178,11 +178,15 @@ impl Indexer {
                     self.status.dir_seen();
                     let name = entry.file_name();
                     let name = name.to_string_lossy();
+                    // Record the directory but do not descend into it. The row
+                    // matters: `.git` is how a project is detected, and
+                    // recording node_modules lets a later step reason about it
+                    // without ever walking a hundred thousand files.
+                    pending.push(FileRecord::from_parts(root_id, &path, &md));
                     if SKIP_DIRS.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
                         self.status.skip();
                         continue;
                     }
-                    pending.push(FileRecord::from_parts(root_id, &path, &md));
                     stack.push(path);
                 } else {
                     self.status.file_seen();

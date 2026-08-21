@@ -29,6 +29,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # will use. No database server, no cloud, nothing to install.
 rusqlite = { version = "0.40", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
+# Filesystem change notifications. Event-driven; no polling loop.
+notify = "8"
 
 
 [target.'cfg(windows)'.dependencies]

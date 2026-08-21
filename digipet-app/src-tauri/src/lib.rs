@@ -14,6 +14,7 @@
 mod files;
 mod known_folders;
 mod platform;
+mod projects;
 mod safepath;
 mod sprites;
 
@@ -23,9 +24,11 @@ use std::sync::{Arc, Mutex};
 
 use files::db::Db;
 use files::models::IndexStatus;
+use files::search::{SearchQuery, SearchResults};
 use files::status::StatusHandle;
 use known_folders::Root;
 use platform::{Overlay, OverlayEvent, PetState};
+use projects::models::ProjectMeta;
 use safepath::Policy;
 use serde::Serialize;
 use sprites::SpriteBank;
@@ -42,6 +45,8 @@ pub struct AppState {
     /// Set while a confirmation dialog is up, so a second drop cannot stack a
     /// second modal on top of the first.
     confirming: AtomicBool,
+    /// Keeps the watcher alive for the process lifetime; dropped on exit.
+    _watcher: Mutex<Option<Arc<Mutex<Option<files::watcher::FsWatcher>>>>>,
 }
 
 #[derive(Serialize, Clone)]
@@ -81,6 +86,43 @@ fn get_allowlist(state: tauri::State<'_, Arc<AppState>>) -> Vec<String> {
 #[tauri::command]
 fn index_status(state: tauri::State<'_, Arc<AppState>>) -> IndexStatus {
     state.index.snapshot()
+}
+
+/// Structured metadata search. Returns ids and safe metadata -- never a path.
+#[tauri::command]
+fn search_files(
+    state: tauri::State<'_, Arc<AppState>>,
+    query: SearchQuery,
+) -> Result<SearchResults, String> {
+    let db = state.db.as_ref().ok_or("file index unavailable")?;
+    let db = db.lock().unwrap();
+    files::search::search_files(&db.conn, &query).map_err(|e| e.to_string())
+}
+
+/// Project search. Also id-based; the project's directory never leaves Rust.
+#[tauri::command]
+fn search_projects(
+    state: tauri::State<'_, Arc<AppState>>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<ProjectMeta>, String> {
+    let db = state.db.as_ref().ok_or("file index unavailable")?;
+    let db = db.lock().unwrap();
+    projects::detector::search_projects(&db.conn, &query, limit.unwrap_or(20))
+        .map(|v| v.iter().map(ProjectMeta::from).collect())
+        .map_err(|e| e.to_string())
+}
+
+/// Resolve an id to safe metadata. There is deliberately no path-taking
+/// equivalent: the id is the API boundary.
+#[tauri::command]
+fn get_file_metadata(
+    state: tauri::State<'_, Arc<AppState>>,
+    file_id: String,
+) -> Result<Option<files::models::FileMeta>, String> {
+    let db = state.db.as_ref().ok_or("file index unavailable")?;
+    let db = db.lock().unwrap();
+    files::search::get_file_metadata(&db.conn, &file_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -204,19 +246,24 @@ pub fn run() {
         }
     };
 
+    let watcher_handle = db
+        .clone()
+        .map(|db| files::start_indexing(db, index.clone()));
+
     let state = Arc::new(AppState {
         overlay: overlay.clone(),
         db: db.clone(),
         index: index.clone(),
         roots: Mutex::new(roots),
         confirming: AtomicBool::new(false),
+        _watcher: Mutex::new(None),
     });
+
+    // Hold the watcher for the process lifetime; dropping it stops the thread.
+    *state._watcher.lock().unwrap() = watcher_handle;
 
     // Indexing runs on its own thread. It must never touch the pet thread,
     // which owns animation, hit-testing and the drop target.
-    if let Some(db) = db {
-        files::start_indexing(db, index);
-    }
 
     // Start state, so CPU can be measured per state without a rebuild:
     //   DIGIPET_STATE=walking | idle | sleeping
@@ -328,6 +375,9 @@ pub fn run() {
             get_work_area,
             get_allowlist,
             index_status,
+            search_files,
+            search_projects,
+            get_file_metadata,
             set_state
         ])
         .build(tauri::generate_context!())

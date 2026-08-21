@@ -8,9 +8,13 @@ pub mod db;
 
 pub mod indexer;
 pub mod models;
+pub mod search;
+#[cfg(test)]
+mod search_tests;
 pub mod status;
 #[cfg(test)]
 mod tests;
+pub mod watcher;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -44,7 +48,44 @@ pub fn open_and_sync_roots() -> Result<Arc<Mutex<Db>>, String> {
     Ok(Arc::new(Mutex::new(db)))
 }
 
-/// Kick off a background index. Returns immediately; the pet keeps running.
-pub fn start_indexing(db: Arc<Mutex<Db>>, status: StatusHandle) {
-    indexer::spawn(db, status);
+/// Kick off a background index, then detect projects and start watching.
+///
+/// All of it on one background thread: the pet thread must never wait for the
+/// filesystem, and the watcher must not start before there is an index for it
+/// to keep current.
+pub fn start_indexing(
+    db: Arc<Mutex<Db>>,
+    status: StatusHandle,
+) -> Arc<Mutex<Option<watcher::FsWatcher>>> {
+    let holder: Arc<Mutex<Option<watcher::FsWatcher>>> = Arc::new(Mutex::new(None));
+    let holder_bg = holder.clone();
+    std::thread::Builder::new()
+        .name("digipet-index-boot".into())
+        .spawn(move || {
+            let idx = indexer::Indexer::new(db.clone(), status.clone());
+            match idx.run() {
+                Ok(n) => eprintln!("[index] complete, {n} records"),
+                Err(e) => {
+                    eprintln!("[index] failed: {e}");
+                    status.fail(&e);
+                    return;
+                }
+            }
+            match crate::projects::detector::detect(&db.lock().unwrap().conn) {
+                Ok(n) => eprintln!("[projects] {n} detected"),
+                Err(e) => eprintln!("[projects] detection failed: {e}"),
+            }
+            match watcher::FsWatcher::start(db) {
+                Ok(w) => {
+                    eprintln!(
+                        "[watch] watching roots (debounce {}ms)",
+                        watcher::DEBOUNCE.as_millis()
+                    );
+                    *holder_bg.lock().unwrap() = Some(w);
+                }
+                Err(e) => eprintln!("[watch] not started: {e}"),
+            }
+        })
+        .expect("failed to spawn index boot thread");
+    holder
 }
