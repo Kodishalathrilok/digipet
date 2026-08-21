@@ -98,10 +98,7 @@ impl SpriteBank {
             } else if fw != w || fh != h {
                 // Frames must share a canvas or the pet jitters as the cycle
                 // plays; the slicer aligns them, so a mismatch is a bug.
-                return Err(format!(
-                    "{} is {fw}x{fh}, expected {w}x{h}",
-                    f.display()
-                ));
+                return Err(format!("{} is {fw}x{fh}, expected {w}x{h}", f.display()));
             }
             frames.push(build(img.as_raw(), w, h));
         }

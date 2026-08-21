@@ -11,6 +11,7 @@
 //! place to put settings UI later -- but it creates no visible window, so no
 //! WebView2 compositing happens at all.
 
+mod known_folders;
 mod platform;
 mod safepath;
 mod sprites;
@@ -19,13 +20,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use known_folders::Root;
 use platform::{Overlay, OverlayEvent, PetState};
+use safepath::Policy;
 use serde::Serialize;
 use sprites::SpriteBank;
 
 pub struct AppState {
     overlay: Arc<dyn Overlay>,
-    allowlist: Mutex<Vec<PathBuf>>,
+    /// Resolved Known Folder roots. Not paths from the environment: Windows
+    /// redirects Desktop/Documents into OneDrive and elsewhere.
+    roots: Mutex<Vec<Root>>,
     /// Set while a confirmation dialog is up, so a second drop cannot stack a
     /// second modal on top of the first.
     confirming: AtomicBool,
@@ -47,12 +52,19 @@ fn get_work_area(state: tauri::State<'_, Arc<AppState>>) -> Result<platform::Rec
 
 #[tauri::command]
 fn get_allowlist(state: tauri::State<'_, Arc<AppState>>) -> Vec<String> {
+    // Display form only: the verbatim prefix is an internal storage detail.
     state
-        .allowlist
+        .roots
         .lock()
         .unwrap()
         .iter()
-        .map(|p| p.display().to_string())
+        .map(|r| {
+            format!(
+                "{}: {}",
+                r.label(),
+                safepath::display_path(&r.path).display()
+            )
+        })
         .collect()
 }
 
@@ -70,12 +82,12 @@ fn set_state(state: tauri::State<'_, Arc<AppState>>, name: String) -> Result<(),
 /// Validate then confirm then recycle. Validation runs first: prompting about
 /// a path we would refuse anyway is worse than saying nothing.
 fn confirm_and_recycle(st: &Arc<AppState>, paths: Vec<PathBuf>) -> Vec<RecycleReport> {
-    let allow = st.allowlist.lock().unwrap().clone();
+    let allow = st.roots.lock().unwrap().clone();
     let mut validated = Vec::new();
     let mut reports = Vec::new();
 
     for p in &paths {
-        match safepath::validate(p, &allow) {
+        match safepath::validate(p, &allow, Policy::Recycle) {
             Ok(resolved) => validated.push(resolved),
             Err(reason) => reports.push(RecycleReport {
                 path: p.display().to_string(),
@@ -91,7 +103,7 @@ fn confirm_and_recycle(st: &Arc<AppState>, paths: Vec<PathBuf>) -> Vec<RecycleRe
 
     let list = validated
         .iter()
-        .map(|p| p.display().to_string())
+        .map(|p| safepath::display_path(p).display().to_string())
         .collect::<Vec<_>>()
         .join("\n");
     let body = format!(
@@ -104,7 +116,7 @@ fn confirm_and_recycle(st: &Arc<AppState>, paths: Vec<PathBuf>) -> Vec<RecycleRe
         for p in validated {
             let r = st.overlay.move_to_trash(&p);
             reports.push(RecycleReport {
-                path: p.display().to_string(),
+                path: safepath::display_path(&p).display().to_string(),
                 ok: r.is_ok(),
                 detail: match r {
                     Ok(()) => "moved to Recycle Bin".into(),
@@ -115,7 +127,7 @@ fn confirm_and_recycle(st: &Arc<AppState>, paths: Vec<PathBuf>) -> Vec<RecycleRe
     } else {
         for p in validated {
             reports.push(RecycleReport {
-                path: p.display().to_string(),
+                path: safepath::display_path(&p).display().to_string(),
                 ok: false,
                 detail: "cancelled by user".into(),
             });
@@ -134,10 +146,10 @@ pub fn run() {
     // Frames live next to the executable in a packaged build, and in the crate
     // during development.
     let frames_dir = locate_frames().expect("could not locate assets/frames");
-    let bank = Arc::new(
-        SpriteBank::load(&frames_dir)
-            .unwrap_or_else(|e| panic!("failed to load sprites from {}: {e}", frames_dir.display())),
-    );
+    let bank =
+        Arc::new(SpriteBank::load(&frames_dir).unwrap_or_else(|e| {
+            panic!("failed to load sprites from {}: {e}", frames_dir.display())
+        }));
     eprintln!(
         "loaded {} frames at {}x{} from {}",
         bank.len(),
@@ -146,9 +158,24 @@ pub fn run() {
         frames_dir.display()
     );
 
+    // Resolved via the shell, not USERPROFILE -- log them, because a
+    // OneDrive-redirected Desktop is the first thing to check when the app
+    // cannot see a file the user swears is there.
+    let roots = known_folders::default_roots();
+    for r in &roots {
+        eprintln!(
+            "[roots] {:<10} {}",
+            r.label(),
+            safepath::display_path(&r.path).display()
+        );
+    }
+    if roots.is_empty() {
+        eprintln!("[roots] WARNING: no known folders resolved");
+    }
+
     let state = Arc::new(AppState {
         overlay: overlay.clone(),
-        allowlist: Mutex::new(safepath::default_allowlist()),
+        roots: Mutex::new(roots),
         confirming: AtomicBool::new(false),
     });
 
@@ -235,7 +262,11 @@ pub fn run() {
             match r {
                 Ok(()) => eprintln!(
                     "[overlay] {}",
-                    if hidden { "suspended (fullscreen)" } else { "resumed" }
+                    if hidden {
+                        "suspended (fullscreen)"
+                    } else {
+                        "resumed"
+                    }
                 ),
                 Err(e) => eprintln!("[overlay] suspend/resume failed: {e}"),
             }

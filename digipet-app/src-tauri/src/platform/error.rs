@@ -3,7 +3,11 @@ use std::fmt;
 #[derive(Debug)]
 pub enum PlatformError {
     Unsupported(&'static str),
-    Win32 { call: &'static str, code: u32, msg: String },
+    Win32 {
+        call: &'static str,
+        code: u32,
+        msg: String,
+    },
     NoWindow,
     Other(String),
 }

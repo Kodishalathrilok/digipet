@@ -124,7 +124,10 @@ impl Shared {
         let Some(bank) = self.bank.read().unwrap().clone() else {
             return false;
         };
-        let (px, py) = (self.x.load(Ordering::Acquire), self.y.load(Ordering::Acquire));
+        let (px, py) = (
+            self.x.load(Ordering::Acquire),
+            self.y.load(Ordering::Acquire),
+        );
         let (lx, ly) = (sx - px, sy - py);
         if lx < 0 || ly < 0 || lx >= bank.w || ly >= bank.h {
             return false;
@@ -163,7 +166,12 @@ impl WindowsOverlay {
                 drag_offset: Mutex::new((0, 0)),
                 bank: RwLock::new(None),
                 sink: RwLock::new(None),
-                work: Mutex::new(Rect { x: 0, y: 0, w: 0, h: 0 }),
+                work: Mutex::new(Rect {
+                    x: 0,
+                    y: 0,
+                    w: 0,
+                    h: 0,
+                }),
             }),
         })
     }
@@ -211,7 +219,14 @@ impl Surface {
             bitmaps.push(bmp);
         }
         ReleaseDC(None, screen);
-        Ok(Surface { hwnd, dc, bitmaps, w, h, current: usize::MAX })
+        Ok(Surface {
+            hwnd,
+            dc,
+            bitmaps,
+            w,
+            h,
+            current: usize::MAX,
+        })
     }
 
     /// Present frame `i` at screen position (x, y).
@@ -222,7 +237,10 @@ impl Surface {
             self.current = i;
         }
         let mut pos = POINT { x, y };
-        let mut size = SIZE { cx: self.w, cy: self.h };
+        let mut size = SIZE {
+            cx: self.w,
+            cy: self.h,
+        };
         let mut src = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -312,7 +330,9 @@ fn extract_paths(data: &IDataObject) -> Vec<PathBuf> {
                 let mut buf = vec![0u16; needed as usize + 1];
                 let got = DragQueryFileW(hdrop, i, Some(&mut buf));
                 if got > 0 {
-                    out.push(PathBuf::from(String::from_utf16_lossy(&buf[..got as usize])));
+                    out.push(PathBuf::from(String::from_utf16_lossy(
+                        &buf[..got as usize],
+                    )));
                 }
             }
             let _ = GlobalUnlock(hglobal);
@@ -376,7 +396,11 @@ impl IDropTarget_Impl for HitDropTarget_Impl {
         if let Some(d) = data.as_ref() {
             let paths = extract_paths(d);
             if !paths.is_empty() {
-                self.shared.emit(OverlayEvent::FilesDropped { paths, x: pt.x, y: pt.y });
+                self.shared.emit(OverlayEvent::FilesDropped {
+                    paths,
+                    x: pt.x,
+                    y: pt.y,
+                });
             }
         }
         // COPY, never MOVE: accepting MOVE tells the source it may delete the
@@ -410,7 +434,10 @@ unsafe extern "system" fn hit_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             if shared.hit_test(pt.x, pt.y) {
-                let (px, py) = (shared.x.load(Ordering::Acquire), shared.y.load(Ordering::Acquire));
+                let (px, py) = (
+                    shared.x.load(Ordering::Acquire),
+                    shared.y.load(Ordering::Acquire),
+                );
                 *shared.drag_offset.lock().unwrap() = (pt.x - px, pt.y - py);
                 shared.dragging.store(true, Ordering::Release);
                 SetCapture(hwnd);
@@ -485,8 +512,14 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
 
     let hinst = GetModuleHandleW(None).unwrap();
     for (name, proc) in [
-        (CLASS_VISUAL, Some(visual_wndproc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT)),
-        (CLASS_HIT, Some(hit_wndproc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT)),
+        (
+            CLASS_VISUAL,
+            Some(visual_wndproc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
+        ),
+        (
+            CLASS_HIT,
+            Some(hit_wndproc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
+        ),
     ] {
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -543,7 +576,10 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
     // preloaded frames or genuine per-frame work -- this trick does not
     // generalise to everything.
     let visual_bufs: Vec<Vec<u8>> = if effects {
-        bank.frames.iter().map(|f| bake_glow(&f.bgra, w, h)).collect()
+        bank.frames
+            .iter()
+            .map(|f| bake_glow(&f.bgra, w, h))
+            .collect()
     } else {
         Vec::new()
     };
@@ -560,11 +596,17 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
     let _ = ShowWindow(visual, SW_SHOWNOACTIVATE);
     let _ = ShowWindow(hit, SW_SHOWNOACTIVATE);
 
-    let dt: IDropTarget = HitDropTarget { shared: shared.clone() }.into();
+    let dt: IDropTarget = HitDropTarget {
+        shared: shared.clone(),
+    }
+    .into();
     let _ = RegisterDragDrop(hit, &dt);
 
     // Present the first frame.
-    let (mut x, mut y) = (shared.x.load(Ordering::Acquire), shared.y.load(Ordering::Acquire));
+    let (mut x, mut y) = (
+        shared.x.load(Ordering::Acquire),
+        shared.y.load(Ordering::Acquire),
+    );
     vis_surf.present(0, x, y);
     hit_surf.present(0, x, y);
 
@@ -651,7 +693,6 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
             DispatchMessageW(&msg);
         }
 
-
         let t = now_ms();
         let mut need_present = false;
         let mut need_move = false;
@@ -659,7 +700,9 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
         // --- animation clock ------------------------------------------------
         if animating && t >= clocks.next_anim {
             let f = shared.frame.load(Ordering::Acquire);
-            shared.frame.store((f + 1) % bank.len() as u32, Ordering::Release);
+            shared
+                .frame
+                .store((f + 1) % bank.len() as u32, Ordering::Release);
             clocks.next_anim = t + ANIM_PERIOD_MS;
             need_present = true;
         }
@@ -755,7 +798,12 @@ impl Overlay for WindowsOverlay {
                 Some(&mut r as *mut RECT as *mut _),
                 SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
             )?;
-            Ok(Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top })
+            Ok(Rect {
+                x: r.left,
+                y: r.top,
+                w: r.right - r.left,
+                h: r.bottom - r.top,
+            })
         }
     }
 
@@ -775,7 +823,9 @@ impl Overlay for WindowsOverlay {
         *self.shared.bank.write().unwrap() = Some(bank.clone());
         *self.shared.sink.write().unwrap() = Some(sink);
 
-        let effects = std::env::var("DIGIPET_EFFECTS").map(|v| v == "1").unwrap_or(false);
+        let effects = std::env::var("DIGIPET_EFFECTS")
+            .map(|v| v == "1")
+            .unwrap_or(false);
         let shared = self.shared.clone();
         let (tx, rx) = std::sync::mpsc::channel::<Result<()>>();
 
@@ -836,12 +886,7 @@ impl Overlay for WindowsOverlay {
         let tid = self.shared.thread_id.load(Ordering::Acquire);
         if tid != 0 {
             unsafe {
-                let _ = PostThreadMessageW(
-                    tid,
-                    WM_SETVISIBLE,
-                    WPARAM(visible as usize),
-                    LPARAM(0),
-                );
+                let _ = PostThreadMessageW(tid, WM_SETVISIBLE, WPARAM(visible as usize), LPARAM(0));
             }
         }
         Ok(())
@@ -875,7 +920,9 @@ impl Overlay for WindowsOverlay {
             op.DeleteItem(&item, None)?;
             op.PerformOperations()?;
             if op.GetAnyOperationsAborted()?.as_bool() {
-                return Err(PlatformError::Other("the recycle operation was aborted".into()));
+                return Err(PlatformError::Other(
+                    "the recycle operation was aborted".into(),
+                ));
             }
         }
         Ok(())
@@ -957,10 +1004,12 @@ impl Overlay for WindowsOverlay {
                 return Ok(false);
             }
             let m = mi.rcMonitor;
-            Ok(wr.left == m.left
-                && wr.top == m.top
-                && wr.right == m.right
-                && wr.bottom == m.bottom)
+            Ok(
+                wr.left == m.left
+                    && wr.top == m.top
+                    && wr.right == m.right
+                    && wr.bottom == m.bottom,
+            )
         }
     }
 }

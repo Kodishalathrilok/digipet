@@ -144,7 +144,8 @@ impl StateCell {
         }
         self.saved
             .store(self.current.load(Ordering::Acquire), Ordering::Release);
-        self.current.store(code(PetState::Sleeping), Ordering::Release);
+        self.current
+            .store(code(PetState::Sleeping), Ordering::Release);
     }
 
     /// Come back to whatever was requested. No-op if not suspended.
@@ -162,9 +163,19 @@ impl StateCell {
 pub enum OverlayEvent {
     /// Files were dropped on a solid pixel. Paths are exactly as the shell gave
     /// them; validation happens later and separately.
-    FilesDropped { paths: Vec<PathBuf>, x: i32, y: i32 },
-    Pressed { x: i32, y: i32 },
-    Moved { x: i32, y: i32 },
+    FilesDropped {
+        paths: Vec<PathBuf>,
+        x: i32,
+        y: i32,
+    },
+    Pressed {
+        x: i32,
+        y: i32,
+    },
+    Moved {
+        x: i32,
+        y: i32,
+    },
     Released,
     /// Cursor is over the pet's solid pixels.
     Hovered,
@@ -230,10 +241,11 @@ pub fn backend() -> Result<Box<dyn Overlay>> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        Err(PlatformError::Unsupported("only Windows is implemented in this spike"))
+        Err(PlatformError::Unsupported(
+            "only Windows is implemented in this spike",
+        ))
     }
 }
-
 
 #[cfg(test)]
 mod state_tests {
