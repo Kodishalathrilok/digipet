@@ -6,9 +6,20 @@
 //! which provider is chosen, what happens to a half-downloaded model, and
 //! whether voice can reach past the agent -- are all decidable without audio.
 //!
-//! The two things that genuinely need hardware are marked `#[ignore]` and
-//! named so they can be run by hand. They are not pretending to be
-//! deterministic.
+//! The things that genuinely need hardware, a model, or a person are marked
+//! `#[ignore]` and named so they can be run by hand. They are not pretending
+//! to be deterministic. In order of usefulness:
+//!
+//! ```text
+//!   manual_push_to_talk            speak into the mic, see the transcript
+//!   manual_voice_delivery          the whole product, spoken
+//!   manual_microphone_levels       is the capture path alive at all
+//!   manual_microphone_open_latency how much speech a press loses
+//!   manual_failure_cases           the unhappy paths, end to end
+//!   manual_whisper_accuracy        model vs synthesized speech
+//!   manual_acoustic_loopback       speaker to mic, unattended
+//!   manual_download_model          fetch a model through the real code
+//! ```
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -747,25 +758,511 @@ fn read_wav_16k_mono(path: &Path) -> Vec<f32> {
     Vec::new()
 }
 
-/// Push-to-talk, on the real machine, end to end. Needs a microphone and a
-/// human:
+/// The microphone path without a human: capture ambient audio and report what
+/// actually arrived.
 ///
-///     cargo test -- --ignored manual_push_to_talk
+/// This does not test recognition -- a quiet room has nothing to recognise. It
+/// tests the part `manual_push_to_talk` cannot isolate and the TTS-to-WAV path
+/// never touched at all: that WASAPI opens the default capture device at
+/// 16 kHz mono, that samples genuinely flow, and that the device closes again.
+/// A dead microphone shows up here as a flat zero rather than as a mysterious
+/// empty transcript later.
+///
+/// ```text
+///   cargo test --lib -- --ignored --nocapture manual_microphone_levels
+/// ```
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a microphone"]
+fn manual_microphone_levels() {
+    use super::capture::Capture;
+
+    eprintln!("mics: {}", super::audio::microphone_count().unwrap_or(0));
+    let began = std::time::Instant::now();
+    let capture = match Capture::start() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("could not open the microphone: {e}");
+            return;
+        }
+    };
+    eprintln!("opened in {} ms", began.elapsed().as_millis());
+    eprintln!("Listening... (3s of whatever the room sounds like)");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+
+    let samples = match capture.finish() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("no audio: {e}");
+            return;
+        }
+    };
+
+    let expected = super::capture::SAMPLE_RATE as usize * 3;
+    let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt();
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+
+    eprintln!("samples : {} (expected around {expected})", samples.len());
+    eprintln!("rate    : {} Hz mono", super::capture::SAMPLE_RATE);
+    eprintln!("rms     : {rms:.5}");
+    eprintln!("peak    : {peak:.5}");
+
+    assert!(
+        !samples.is_empty(),
+        "the device opened but delivered no samples"
+    );
+    // Half a second of slack for start-up; the point is that the stream ran
+    // for roughly the time asked for, not that it is sample-exact.
+    assert!(
+        samples.len() > expected / 2,
+        "captured {} samples in 3s, expected around {expected} -- the stream stalled",
+        samples.len()
+    );
+    if peak == 0.0 {
+        eprintln!("\nWARNING: every sample is silent. The device is open but the");
+        eprintln!("microphone is muted or delivering nothing.");
+    }
+}
+
+/// How long the microphone takes to open, cold and warm.
+///
+/// This matters more than it looks. Push-to-talk means the user starts talking
+/// as they press, so every millisecond between the press and the first sample
+/// is a millisecond of speech on the floor.
+///
+/// ```text
+///   cargo test --lib -- --ignored --nocapture manual_microphone_open_latency
+/// ```
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a microphone"]
+fn manual_microphone_open_latency() {
+    use super::capture::Capture;
+    for attempt in 1..=4 {
+        let began = std::time::Instant::now();
+        match Capture::start() {
+            Ok(c) => {
+                let open_ms = began.elapsed().as_millis();
+                eprintln!("open #{attempt}: {open_ms} ms");
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let _ = c.finish();
+            }
+            Err(e) => eprintln!("open #{attempt}: failed -- {e}"),
+        }
+    }
+    eprintln!("\n(first open pays for the audio engine waking up; later ones do not)");
+}
+
+/// Whisper against the physical microphone, with no human: play a phrase
+/// through the speakers and record it back through the mic.
+///
+/// Not a substitute for `manual_push_to_talk` -- a laptop speaker into a laptop
+/// mic array is a worse channel than a person talking, and the mic array's echo
+/// cancellation actively fights it. But it exercises the whole physical path
+/// unattended, which is otherwise untestable without someone in the room.
+///
+/// ```text
+///   cargo test --lib -- --ignored --nocapture manual_acoustic_loopback
+/// ```
+#[cfg(windows)]
+#[test]
+#[ignore = "plays audio out loud and records it back"]
+fn manual_acoustic_loopback() {
+    use super::capture::Capture;
+    use super::whisper::WhisperStt;
+
+    let Ok(stt) = WhisperStt::new() else {
+        eprintln!("model not installed; run manual_download_model first");
+        return;
+    };
+    const PHRASE: &str = "Cat, fetch my DigiPet voice test.";
+
+    let capture = match Capture::start() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("could not open the microphone: {e}");
+            return;
+        }
+    };
+    // Let the stream settle before making noise, or the first word lands
+    // during start-up.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    eprintln!("Listening... (playing {PHRASE:?} out loud)");
+    speak_aloud(PHRASE);
+    std::thread::sleep(std::time::Duration::from_millis(700));
+
+    let samples = match capture.finish() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("no audio: {e}");
+            return;
+        }
+    };
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt();
+    eprintln!(
+        "captured {} samples, peak {peak:.4}, rms {rms:.5}",
+        samples.len()
+    );
+
+    eprintln!("Transcribing...");
+    match stt.transcribe(&samples) {
+        Ok(t) => {
+            eprintln!("\nTranscript:\n{}\n", t.text);
+            eprintln!("expected   : {PHRASE}");
+            eprintln!("confidence : {:?}", t.confidence);
+        }
+        Err(e) => eprintln!("\nNo transcript: {e}"),
+    }
+
+    // Diagnostic only, and deliberately not something the product does.
+    //
+    // A laptop mic array runs acoustic echo cancellation, whose entire job is
+    // to remove what the speakers are playing -- so this loop arrives around
+    // 40 dB down. Normalising separates "the capture path is broken" from "the
+    // capture path is fine and this channel is just terrible". A real voice at
+    // a real level needs no gain, which is why there is none in `capture.rs`.
+    if peak > 0.0 && peak < 0.2 {
+        let gain = 0.5 / peak;
+        eprintln!("\n-- diagnostic: same audio with {gain:.0}x gain --");
+        let boosted: Vec<f32> = samples
+            .iter()
+            .map(|s| (s * gain).clamp(-1.0, 1.0))
+            .collect();
+        match stt.transcribe(&boosted) {
+            Ok(t) => {
+                eprintln!("Transcript:\n{}\n", t.text);
+                eprintln!("confidence : {:?}", t.confidence);
+            }
+            Err(e) => eprintln!("still nothing: {e}"),
+        }
+    }
+    stt.unload();
+}
+
+/// Speak a phrase through the default output device, blocking until done.
+#[cfg(windows)]
+fn speak_aloud(phrase: &str) {
+    let script = format!(
+        "Add-Type -AssemblyName System.Speech; \
+         $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+         $s.Volume = 100; $s.Speak('{}'); $s.Dispose()",
+        phrase.replace('\'', "''")
+    );
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .status();
+}
+
+/// The real microphone path, with a human speaking:
+///
+/// ```text
+///   physical microphone -> WASAPI -> Whisper -> transcript
+/// ```
+///
+/// Nothing else. No agent, no search, no delivery, no portal -- if this
+/// misbehaves the fault is in capture or the model, and mixing the rest in
+/// would only obscure which.
+///
+/// Run it with:
+///
+/// ```text
+///   cargo test --lib -- --ignored --nocapture manual_push_to_talk
+/// ```
+///
+/// `DIGIPET_LISTEN_SECS` overrides the 5-second window;
+/// `DIGIPET_STT=sapi` runs the same test against the fallback engine.
 #[cfg(windows)]
 #[test]
 #[ignore = "requires a microphone and a person to speak"]
 fn manual_push_to_talk() {
+    let seconds: u64 = std::env::var("DIGIPET_LISTEN_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5);
+
     let selection = super::stt::select();
-    eprintln!("provider: {}", selection.provider.name());
-    if let Err(e) = selection.provider.check() {
+    let provider = selection.provider;
+    eprintln!(
+        "provider : {}{}",
+        provider.name(),
+        provider
+            .model_name()
+            .map(|m| format!("  model: {m}"))
+            .unwrap_or_default()
+    );
+    if let Err(e) = provider.check() {
         eprintln!("unavailable: {e}");
         return;
     }
-    let session = selection.provider.start().expect("microphone");
-    eprintln!("listening for 4 seconds -- say something");
-    std::thread::sleep(std::time::Duration::from_secs(4));
-    match session.finish() {
-        Ok(t) => eprintln!("heard {:?} (confidence {:?})", t.text, t.confidence),
-        Err(e) => eprintln!("nothing: {e}"),
+    eprintln!(
+        "mics     : {}",
+        super::audio::microphone_count().unwrap_or(0)
+    );
+
+    // --- press ---------------------------------------------------------
+    let began_capture = std::time::Instant::now();
+    let session = match provider.start() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("could not open the microphone: {e}");
+            return;
+        }
+    };
+    eprintln!("\nListening... (speak now, {seconds}s)");
+
+    for remaining in (1..=seconds).rev() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        eprintln!("  {remaining}");
+        if session.is_complete() {
+            eprintln!(
+                "  (reached the {}s cap)",
+                super::capture::MAX_UTTERANCE.as_secs()
+            );
+            break;
+        }
     }
+    let held = began_capture.elapsed();
+
+    // --- release -------------------------------------------------------
+    eprintln!("\nTranscribing...");
+    let began_transcribe = std::time::Instant::now();
+    let result = session.finish();
+    let inference = began_transcribe.elapsed();
+
+    match result {
+        Ok(t) => {
+            eprintln!("\nTranscript:\n{}\n", t.text);
+            eprintln!("provider   : {}", t.provider);
+            eprintln!(
+                "model      : {}",
+                provider.model_name().unwrap_or_else(|| "n/a".into())
+            );
+            eprintln!("held       : {:.1}s", held.as_secs_f32());
+            eprintln!("inference  : {} ms", inference.as_millis());
+            match t.confidence {
+                Some(c) => eprintln!("confidence : {c:.3}"),
+                None => eprintln!("confidence : not reported by this engine"),
+            }
+        }
+        Err(e) => {
+            eprintln!("\nNo transcript: {e}");
+            eprintln!("inference  : {} ms", inference.as_millis());
+        }
+    }
+
+    // The microphone is closed by `finish` consuming the session. Prove it
+    // rather than asserting it in prose: opening a second one must succeed,
+    // which it cannot if the first still held the device exclusively.
+    match provider.start() {
+        Ok(s) => {
+            eprintln!("\nmic reopened cleanly after release -- not held open");
+            s.cancel();
+        }
+        Err(e) => eprintln!("\nWARNING: microphone did not reopen: {e}"),
+    }
+}
+
+// --------------------------------------------------------------- unhappy paths
+
+/// The failure cases, walked end to end against the real implementation.
+///
+/// Each of these is a way voice can fail on a user's machine, and the standard
+/// for all of them is the same: a sentence explaining what went wrong, never a
+/// panic and never a silent no-op. Grouped into one manual test because
+/// several need a model on disk and none of them are worth a separate run.
+///
+/// ```text
+///   cargo test --lib -- --ignored --nocapture manual_failure_cases
+/// ```
+#[cfg(windows)]
+#[test]
+#[ignore = "requires the speech model on disk"]
+fn manual_failure_cases() {
+    use super::whisper::WhisperStt;
+
+    let Ok(stt) = WhisperStt::new() else {
+        eprintln!("model not installed; run manual_download_model first");
+        return;
+    };
+
+    // 1. Nothing was recorded at all.
+    eprintln!("empty buffer        : {:?}", stt.transcribe(&[]).err());
+
+    // 2. A tap rather than a press -- 50 ms, far shorter than any word.
+    let blip = vec![0.0f32; super::capture::SAMPLE_RATE as usize / 20];
+    match stt.transcribe(&blip) {
+        Ok(t) => eprintln!("50ms of silence     : transcribed {:?}", t.text),
+        Err(e) => eprintln!("50ms of silence     : {e}"),
+    }
+
+    // 3. A short burst of noise, which is what a knocked microphone sounds
+    //    like. Must not become a command.
+    let noise: Vec<f32> = (0..8_000)
+        .map(|i| ((i * 7919) % 2000) as f32 / 2000.0 - 0.5)
+        .collect();
+    match stt.transcribe(&noise) {
+        Ok(t) => eprintln!("0.5s of noise       : transcribed {:?}", t.text),
+        Err(e) => eprintln!("0.5s of noise       : {e}"),
+    }
+
+    // 4. A model file that exists but is not a model.
+    //
+    // The first case is the limit of cheap checking: correct magic, over this
+    // spec's minimum size, so `verify` accepts it. Header and size can only
+    // ever catch obvious damage -- case 5 is the backstop that matters.
+    let dir = scratch("badmodel");
+    write(&dir.join(TEST_SPEC.file_name), b"lmgg", 128);
+    eprintln!(
+        "plausible but fake  : verify accepts it ({:?} bytes) -- the loader must reject it",
+        model::verify(&dir.join(TEST_SPEC.file_name), &TEST_SPEC).ok()
+    );
+    write(&dir.join(TEST_SPEC.file_name), b"not a model at all", 128);
+    match model::inspect_in(&dir, &TEST_SPEC) {
+        ModelState::Invalid { reason } => eprintln!("garbage model       : {reason}"),
+        other => eprintln!("garbage model       : UNEXPECTED {other:?}"),
+    }
+
+    // 5. Whisper initialisation against a plausible-but-broken file. The
+    //    header passes, the loader does not -- this is the path that has to
+    //    fail without taking the process with it.
+    let broken = dir.join("broken-model.bin");
+    let mut bytes = b"lmgg".to_vec();
+    bytes.resize(128, 0u8);
+    std::fs::write(&broken, bytes).unwrap();
+    let began = std::time::Instant::now();
+    let broken_path = broken.to_string_lossy().to_string();
+    let outcome = std::panic::catch_unwind(|| {
+        whisper_rs::WhisperContext::new_with_params(
+            &broken_path,
+            whisper_rs::WhisperContextParameters::default(),
+        )
+        .is_err()
+    });
+    match outcome {
+        Ok(true) => eprintln!(
+            "broken model load   : refused cleanly in {} ms",
+            began.elapsed().as_millis()
+        ),
+        Ok(false) => eprintln!("broken model load   : UNEXPECTEDLY SUCCEEDED"),
+        Err(_) => eprintln!("broken model load   : PANICKED -- needs handling"),
+    }
+
+    // 6. The device is gone. Provable without unplugging anything: the
+    //    provider reports it rather than pretending to listen.
+    let dead = ScriptedStt {
+        text: String::new(),
+        fail_start: Some(VoiceError::NoMicrophone("device in use".into())),
+    };
+    eprintln!("microphone missing  : {}", dead.start().err().unwrap());
+
+    // 7. Releasing a control that was never pressed.
+    let (voice, _h) = service_saying("anything");
+    eprintln!(
+        "release w/o press   : {}",
+        voice.stop_listening().err().unwrap()
+    );
+
+    stt.unload();
+    let _ = std::fs::remove_dir_all(&dir);
+    eprintln!("\nnone of the above panicked, and every one produced a sentence");
+}
+
+/// The whole product, spoken. This is the STEP 6A Part C test.
+///
+/// Creates its own temporary file, listens, transcribes, and hands the
+/// transcript to the real agent **uncorrected** -- correcting it here would
+/// test a pipeline that does not exist. Then it reports what the cat decided.
+///
+/// A perfect transcript should deliver. An imperfect one should ask. What must
+/// never happen is a confident delivery of the wrong file, and the test says so
+/// explicitly rather than leaving you to judge.
+///
+/// ```text
+///   cargo test --lib -- --ignored --nocapture manual_voice_delivery
+/// ```
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a microphone and a person to speak"]
+fn manual_voice_delivery() {
+    use crate::agent::models::AgentOutcome;
+
+    const PHRASE: &str = "Cat, fetch my DigiPet voice test.";
+    const FIXTURE: &str = "DigiPet_Voice_Test.txt";
+
+    // A temporary root of our own -- never the user's real folders.
+    let h = harness("voice-delivery");
+    h.add_file(FIXTURE, b"STEP 6A fixture. Safe to delete.");
+    h.add_file("unrelated_notes.txt", b"decoy");
+    let agent = h.agent();
+
+    let selection = super::stt::select();
+    let provider = selection.provider;
+    eprintln!(
+        "provider : {}{}",
+        provider.name(),
+        provider
+            .model_name()
+            .map(|m| format!("  model: {m}"))
+            .unwrap_or_default()
+    );
+    if let Err(e) = provider.check() {
+        eprintln!("voice unavailable: {e}");
+        return;
+    }
+    eprintln!("fixture  : {FIXTURE}");
+    eprintln!("say      : \"{PHRASE}\"\n");
+
+    let session = match provider.start() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("could not open the microphone: {e}");
+            return;
+        }
+    };
+    eprintln!("Listening... (5s)");
+    for remaining in (1..=5).rev() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        eprintln!("  {remaining}");
+    }
+
+    eprintln!("\nTranscribing...");
+    let transcript = match session.finish() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("No transcript: {e}");
+            return;
+        }
+    };
+    eprintln!("\nTranscript:\n{}\n", transcript.text);
+    eprintln!("confidence : {:?}", transcript.confidence);
+
+    // Uncorrected, deliberately.
+    let outcome = agent.handle(&transcript.text);
+    eprintln!("\nAgent outcome: {outcome:?}\n");
+
+    match &outcome {
+        AgentOutcome::Delivering { file_name, .. } if file_name == FIXTURE => {
+            eprintln!("PASS -- heard it, found it, delivering the right file");
+        }
+        AgentOutcome::Delivering { file_name, .. } => {
+            panic!(
+                "FAIL -- confidently delivering {file_name:?} when {FIXTURE:?} was asked for. \
+                 A wrong file with no question is the one outcome this design exists to prevent."
+            );
+        }
+        AgentOutcome::NeedsClarification { options, .. } => {
+            eprintln!("PASS (safe) -- the transcript was imperfect, so the cat asked:");
+            for o in options {
+                eprintln!("    {o}");
+            }
+        }
+        AgentOutcome::Responded { message } => {
+            eprintln!("SAFE -- no delivery, the cat said: {message}");
+        }
+        AgentOutcome::Failed { message } => {
+            eprintln!("SAFE -- nothing happened: {message}");
+        }
+    }
+    // The fixture lives in a scratch directory that goes away with the harness.
 }

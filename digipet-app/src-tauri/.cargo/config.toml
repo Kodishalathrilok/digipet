@@ -20,6 +20,42 @@
 # trades a clear "libclang not found" for a confusing arithmetic overflow.
 # Recorded here so the next person does not rediscover it.
 #
-# LIBCLANG_PATH is set below only if LLVM landed somewhere bindgen does not
-# search by default; the standard winget install location is found
-# automatically and needs no entry here.
+# LIBCLANG_PATH would be set here only if LLVM landed somewhere bindgen does
+# not search by default; the standard winget install location is found
+# automatically and needs no entry.
+
+# ---------------------------------------------------------------------------
+# Force optimisation on the C/C++ side. Without this, `cargo build --release`
+# ships an UNOPTIMISED whisper.cpp and inference is about nine times slower
+# than in a debug build -- measured at 15.9s per phrase against 1.9s.
+#
+# The cause is a collision between two reasonable behaviours. The `cmake` crate
+# picks a CMake config from the cargo profile (release -> Release, debug ->
+# RelWithDebInfo) and then overwrites `CMAKE_<LANG>_FLAGS_<CONFIG>` for that
+# config with its own flag list, which carries no `/O2`. MSBuild builds the
+# `Release` configuration either way. So:
+#
+#   cargo debug   -> RelWithDebInfo clobbered, Release keeps CMake's default
+#                    `/MD /O2 /Ob2 /DNDEBUG`      -> optimised, fast
+#   cargo release -> Release clobbered            -> /Od by default, slow
+#
+# The build succeeds and the numbers look plausible in development, which is
+# exactly why it went unnoticed: the profile everyone tests is the one that
+# accidentally works.
+#
+# The cmake crate only clobbers a flag variable it does not already see
+# defined, and whisper-rs-sys forwards every `CMAKE_*` environment variable
+# through as a `-D`. So defining these here takes the decision away from it.
+#
+# Both configurations are covered because the cmake crate picks Release for a
+# cargo release build and RelWithDebInfo for a debug one, and MSBuild has been
+# observed building `Release` in both cases.
+#
+# `/MD` must stay: it selects the dynamic CRT, and dropping it produces link
+# errors against the rest of the build. `/utf-8` is what whisper-rs-sys adds
+# for MSVC and is preserved here for the same reason it added it.
+[env]
+CMAKE_C_FLAGS_RELEASE = "/MD /O2 /Ob2 /DNDEBUG"
+CMAKE_CXX_FLAGS_RELEASE = "/MD /O2 /Ob2 /DNDEBUG /utf-8"
+CMAKE_C_FLAGS_RELWITHDEBINFO = "/MD /O2 /Ob2 /DNDEBUG"
+CMAKE_CXX_FLAGS_RELWITHDEBINFO = "/MD /O2 /Ob2 /DNDEBUG /utf-8"

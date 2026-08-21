@@ -12,6 +12,8 @@
 //! WebView2 compositing happens at all.
 
 mod agent;
+#[cfg(test)]
+mod benchmark;
 mod delivery;
 mod files;
 mod known_folders;

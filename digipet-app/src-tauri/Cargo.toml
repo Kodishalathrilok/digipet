@@ -68,6 +68,9 @@ features = [
     "Win32_System_Memory",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    # Reading this process's own working set, so the model benchmark can report
+    # what a loaded model actually costs rather than quoting a published figure.
+    "Win32_System_ProcessStatus",
     "Win32_Security",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",

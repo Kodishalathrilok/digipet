@@ -145,6 +145,19 @@ impl Harness {
             .unwrap()
     }
 
+    /// Index something that already exists on disk, anywhere under the root.
+    /// Used for files inside subdirectories, where `add_file` would flatten
+    /// the layout the project detector needs to see.
+    pub fn index_existing(&self, path: &std::path::Path) -> String {
+        use crate::files::models::FileRecord;
+        let md = std::fs::metadata(path).unwrap();
+        self.db
+            .lock()
+            .unwrap()
+            .upsert_file(&FileRecord::from_parts(&self.root_id, path, &md))
+            .unwrap()
+    }
+
     pub fn agent(&self) -> Arc<crate::agent::engine::AgentEngine> {
         crate::agent::build_default(self.db.clone(), self.delivery.clone())
     }

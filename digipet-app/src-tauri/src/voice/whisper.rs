@@ -108,6 +108,22 @@ impl WhisperStt {
         self.loaded.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
+    /// Drop the model now rather than waiting out the idle timer.
+    ///
+    /// Dropping the `WhisperStt` itself is not enough: the unload watchdog
+    /// holds its own clone of the `Arc`, so the context survives until that
+    /// thread next wakes -- up to five minutes of a model sitting resident
+    /// after its owner is gone. Anything that needs the memory back at a known
+    /// moment, such as loading a second model to compare against, has to say
+    /// so explicitly.
+    pub fn unload(&self) {
+        if let Ok(mut g) = self.loaded.lock() {
+            if g.take().is_some() {
+                eprintln!("[voice] unloaded {} on request", self.spec.name);
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn set_idle_unload(&mut self, d: Duration) {
         self.idle_unload = d;
