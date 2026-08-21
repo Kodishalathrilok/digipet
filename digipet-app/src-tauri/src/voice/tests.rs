@@ -1325,3 +1325,101 @@ fn manual_voice_delivery() {
     }
     // The fixture lives in a scratch directory that goes away with the harness.
 }
+
+/// Both models, one recording. The controlled version of "which is better".
+///
+/// Running `manual_push_to_talk` twice compares two models on two different
+/// utterances, which settles nothing -- speak slightly differently and the
+/// result flips. This records once and transcribes the same samples with each
+/// model in turn, so the only variable left is the model.
+///
+/// Deliberately loads them one at a time and unloads between, both because
+/// the memory budget cannot hold two and because a resident model would give
+/// the second one an unfair warm start.
+///
+/// ```text
+///   cargo test --lib -- --ignored --nocapture manual_model_shootout
+/// ```
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a microphone, a person, and both models"]
+fn manual_model_shootout() {
+    use super::capture::Capture;
+    use super::whisper::WhisperStt;
+
+    let seconds: u64 = std::env::var("DIGIPET_LISTEN_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5);
+
+    // Check both are present before making anyone talk.
+    let specs: Vec<_> = ["tiny.en", "base.en"]
+        .iter()
+        .filter_map(|n| model::spec_for(n))
+        .filter(|s| matches!(model::inspect(s), ModelState::Ready { .. }))
+        .collect();
+    if specs.len() < 2 {
+        eprintln!("both models must be installed; found {}", specs.len());
+        eprintln!("fetch the missing one with:");
+        eprintln!("  $env:DIGIPET_WHISPER_MODEL = \"base.en\"");
+        eprintln!("  cargo test --lib -- --ignored --nocapture manual_download_model");
+        return;
+    }
+
+    let capture = match Capture::start() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("could not open the microphone: {e}");
+            return;
+        }
+    };
+    eprintln!("\nListening... speak now, {seconds}s");
+    for remaining in (1..=seconds).rev() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        eprintln!("  {remaining}");
+    }
+    let samples = match capture.finish() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("no audio: {e}");
+            return;
+        }
+    };
+
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let db = 20.0 * peak.max(1e-9).log10();
+    eprintln!(
+        "\ncaptured {:.1}s, peak {:.0} dBFS{}",
+        samples.len() as f32 / super::capture::SAMPLE_RATE as f32,
+        db,
+        if peak < 0.01 {
+            "  <-- too quiet to judge either model"
+        } else {
+            ""
+        }
+    );
+
+    eprintln!("\nTranscribing with each model...\n");
+    for spec in specs {
+        let Ok(stt) = WhisperStt::with_spec(spec) else {
+            eprintln!("{:<9} could not initialise", spec.name);
+            continue;
+        };
+        let began = std::time::Instant::now();
+        let result = stt.transcribe(&samples);
+        let elapsed = began.elapsed();
+        match result {
+            Ok(t) => eprintln!(
+                "{:<9} {:>5} ms  conf {:.3}   {:?}",
+                spec.name,
+                elapsed.as_millis(),
+                t.confidence.unwrap_or(0.0),
+                t.text
+            ),
+            Err(e) => eprintln!("{:<9} {:>5} ms  -- {e}", spec.name, elapsed.as_millis()),
+        }
+        // Never two models resident at once.
+        stt.unload();
+    }
+    eprintln!("\nSame audio, both models. Judge on the transcript you actually said.");
+}
