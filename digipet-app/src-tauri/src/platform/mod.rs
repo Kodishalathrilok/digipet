@@ -18,6 +18,7 @@
 //! symptom is "clicking the pet sometimes does nothing".
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 pub mod error;
@@ -67,6 +68,95 @@ pub enum PetState {
     Sleeping,
 }
 
+/// The pet's state, plus the bookkeeping needed to stand down for a fullscreen
+/// app and come back to exactly what it was doing.
+///
+/// This lives in the platform layer on purpose. The app layer used to keep its
+/// own copy of "what should the pet be doing", seeded once at startup and never
+/// updated -- so after a fullscreen game the pet resumed the *startup* state
+/// rather than the live one. Two owners of one fact is the bug; this type is
+/// the single owner.
+pub struct StateCell {
+    current: AtomicU32,
+    saved: AtomicU32,
+    suspended: AtomicBool,
+}
+
+fn code(s: PetState) -> u32 {
+    match s {
+        PetState::Walking => 0,
+        PetState::Idle => 1,
+        PetState::Sleeping => 2,
+    }
+}
+
+fn decode(v: u32) -> PetState {
+    match v {
+        1 => PetState::Idle,
+        2 => PetState::Sleeping,
+        _ => PetState::Walking,
+    }
+}
+
+impl StateCell {
+    pub fn new(s: PetState) -> Self {
+        Self {
+            current: AtomicU32::new(code(s)),
+            saved: AtomicU32::new(code(s)),
+            suspended: AtomicBool::new(false),
+        }
+    }
+
+    /// What the pet is doing right now. While suspended this is `Sleeping`, so
+    /// the render loop schedules no frames.
+    pub fn current(&self) -> PetState {
+        decode(self.current.load(Ordering::Acquire))
+    }
+
+    /// What the pet will be doing once it is no longer suspended.
+    pub fn requested(&self) -> PetState {
+        if self.suspended.load(Ordering::Acquire) {
+            decode(self.saved.load(Ordering::Acquire))
+        } else {
+            self.current()
+        }
+    }
+
+    pub fn is_suspended(&self) -> bool {
+        self.suspended.load(Ordering::Acquire)
+    }
+
+    /// Ask for a state. A request made while suspended is remembered and
+    /// applied on resume rather than being silently lost.
+    pub fn request(&self, s: PetState) {
+        if self.suspended.load(Ordering::Acquire) {
+            self.saved.store(code(s), Ordering::Release);
+        } else {
+            self.current.store(code(s), Ordering::Release);
+        }
+    }
+
+    /// Stand down: remember the live state and go quiet. Idempotent -- a second
+    /// suspend must not overwrite what the first one saved.
+    pub fn suspend(&self) {
+        if self.suspended.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.saved
+            .store(self.current.load(Ordering::Acquire), Ordering::Release);
+        self.current.store(code(PetState::Sleeping), Ordering::Release);
+    }
+
+    /// Come back to whatever was requested. No-op if not suspended.
+    pub fn resume(&self) {
+        if !self.suspended.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        self.current
+            .store(self.saved.load(Ordering::Acquire), Ordering::Release);
+    }
+}
+
 /// What the overlay reports back to the app layer.
 #[derive(Debug, Clone)]
 pub enum OverlayEvent {
@@ -99,8 +189,21 @@ pub trait Overlay: Send + Sync {
     /// Current top-left of the pet, in screen pixels.
     fn position(&self) -> (i32, i32);
 
-    /// Show or hide both surfaces -- used to stand down for fullscreen apps.
+    /// Show or hide both surfaces. Low-level; prefer suspend/resume, which also
+    /// handle the pet's state.
     fn set_visible(&self, visible: bool) -> Result<()>;
+
+    /// Stand down completely: hide both surfaces and go quiet, remembering what
+    /// the pet was doing. Idempotent.
+    fn suspend(&self) -> Result<()>;
+
+    /// Undo `suspend`, returning to whatever state was live (or was requested
+    /// while suspended). No-op if not suspended.
+    fn resume(&self) -> Result<()>;
+
+    /// What the pet will be doing once visible -- the live state, or the
+    /// pending one if currently suspended.
+    fn requested_state(&self) -> PetState;
 
     /// Retained so a host framework's own window can be neutralised if one is
     /// ever put back in front of the pet.
@@ -128,5 +231,83 @@ pub fn backend() -> Result<Box<dyn Overlay>> {
     #[cfg(not(target_os = "windows"))]
     {
         Err(PlatformError::Unsupported("only Windows is implemented in this spike"))
+    }
+}
+
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    #[test]
+    fn walking_survives_a_fullscreen_round_trip() {
+        let c = StateCell::new(PetState::Walking);
+        c.suspend();
+        c.resume();
+        assert_eq!(c.current(), PetState::Walking);
+    }
+
+    #[test]
+    fn idle_survives_a_fullscreen_round_trip() {
+        let c = StateCell::new(PetState::Walking);
+        c.request(PetState::Idle);
+        c.suspend();
+        c.resume();
+        assert_eq!(c.current(), PetState::Idle);
+    }
+
+    #[test]
+    fn sleeping_survives_a_fullscreen_round_trip() {
+        let c = StateCell::new(PetState::Walking);
+        c.request(PetState::Sleeping);
+        c.suspend();
+        c.resume();
+        assert_eq!(c.current(), PetState::Sleeping);
+    }
+
+    #[test]
+    fn suspended_pet_schedules_nothing() {
+        // The render loop only schedules frames while Walking, so a suspended
+        // pet must not report Walking however it got there.
+        let c = StateCell::new(PetState::Walking);
+        c.suspend();
+        assert_eq!(c.current(), PetState::Sleeping);
+        assert!(c.is_suspended());
+    }
+
+    #[test]
+    fn a_request_made_while_suspended_is_applied_on_resume() {
+        let c = StateCell::new(PetState::Walking);
+        c.suspend();
+        c.request(PetState::Sleeping);
+        assert_eq!(c.current(), PetState::Sleeping, "still quiet while hidden");
+        c.resume();
+        assert_eq!(c.current(), PetState::Sleeping);
+    }
+
+    #[test]
+    fn double_suspend_does_not_clobber_the_saved_state() {
+        let c = StateCell::new(PetState::Idle);
+        c.suspend();
+        c.suspend(); // a second fullscreen edge must not save "Sleeping"
+        c.resume();
+        assert_eq!(c.current(), PetState::Idle);
+    }
+
+    #[test]
+    fn resume_without_suspend_is_a_no_op() {
+        let c = StateCell::new(PetState::Idle);
+        c.resume();
+        assert_eq!(c.current(), PetState::Idle);
+        assert!(!c.is_suspended());
+    }
+
+    #[test]
+    fn requested_reports_the_pending_state_while_suspended() {
+        let c = StateCell::new(PetState::Walking);
+        c.suspend();
+        c.request(PetState::Idle);
+        assert_eq!(c.requested(), PetState::Idle);
+        assert_eq!(c.current(), PetState::Sleeping);
     }
 }

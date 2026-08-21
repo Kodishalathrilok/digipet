@@ -57,7 +57,7 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::System::Threading::{
     CancelWaitableTimer, CreateWaitableTimerExW, GetCurrentThreadId, SetWaitableTimer,
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CREATE_WAITABLE_TIMER_MANUAL_RESET,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
 };
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -72,7 +72,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::sprites::SpriteBank;
 
-use super::{EventSink, Overlay, OverlayEvent, PetState, PlatformError, RawWindow, Rect, Result};
+use super::{
+    EventSink, Overlay, OverlayEvent, PetState, PlatformError, RawWindow, Rect, Result, StateCell,
+};
 
 const CLASS_VISUAL: PCWSTR = w!("DigipetVisualSurface");
 const CLASS_HIT: PCWSTR = w!("DigipetHitSurface");
@@ -99,7 +101,7 @@ struct Shared {
     y: AtomicI32,
     dir: AtomicI32,
     frame: AtomicU32,
-    state: AtomicU32,
+    state: StateCell,
     dragging: AtomicBool,
     drag_offset: Mutex<(i32, i32)>,
     bank: RwLock<Option<Arc<SpriteBank>>>,
@@ -115,13 +117,6 @@ impl Shared {
     fn emit(&self, ev: OverlayEvent) {
         if let Some(s) = self.sink.read().unwrap().as_ref() {
             s(ev);
-        }
-    }
-    fn state(&self) -> PetState {
-        match self.state.load(Ordering::Acquire) {
-            1 => PetState::Idle,
-            2 => PetState::Sleeping,
-            _ => PetState::Walking,
         }
     }
     /// Screen-space hit test against the current frame's thresholded mask.
@@ -163,7 +158,7 @@ impl WindowsOverlay {
                 y: AtomicI32::new(0),
                 dir: AtomicI32::new(1),
                 frame: AtomicU32::new(0),
-                state: AtomicU32::new(0),
+                state: StateCell::new(PetState::Walking),
                 dragging: AtomicBool::new(false),
                 drag_offset: Mutex::new((0, 0)),
                 bank: RwLock::new(None),
@@ -235,7 +230,7 @@ impl Surface {
             SourceConstantAlpha: 255,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
-        let _ = UpdateLayeredWindow(
+        let r = UpdateLayeredWindow(
             self.hwnd,
             None,
             Some(&mut pos),
@@ -246,6 +241,19 @@ impl Surface {
             Some(&blend),
             ULW_ALPHA,
         );
+        // A failed present leaves an invisible, un-hit-testable window that
+        // still reports visible=true and the right rect from every query --
+        // report it rather than letting it look like "click-through works".
+        if let Err(e) = r {
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                eprintln!(
+                    "[render] UpdateLayeredWindow FAILED hwnd={:?} {}x{} at {},{}: {e:?}",
+                    self.hwnd.0, self.w, self.h, x, y
+                );
+            }
+        }
     }
 
     /// Move without re-presenting pixels -- cheaper than UpdateLayeredWindow
@@ -560,6 +568,11 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
     vis_surf.present(0, x, y);
     hit_surf.present(0, x, y);
 
+    // NOTE: do not try to verify rendering by reading the screen from this
+    // thread. GetPixel on the screen DC needs the calling thread to pump
+    // messages while DWM services the readback, and this thread is inside the
+    // call -- it deadlocks. Verify from another process instead.
+
     // High-resolution waitable timer. Not a WM_TIMER and not a sleep loop: it
     // can be cancelled outright, which is what makes a genuinely idle pet cost
     // nothing.
@@ -580,7 +593,7 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
     };
 
     loop {
-        let state = shared.state();
+        let state = shared.state.current();
         let dragging = shared.dragging.load(Ordering::Acquire);
         let animating = matches!(state, PetState::Walking);
         let moving = animating && !dragging;
@@ -748,6 +761,10 @@ impl Overlay for WindowsOverlay {
 
     fn start(&self, bank: Arc<SpriteBank>, sink: EventSink) -> Result<()> {
         let work = self.work_area()?;
+        eprintln!(
+            "[start] work area {},{} {}x{}  sprite {}x{}",
+            work.x, work.y, work.w, work.h, bank.w, bank.h
+        );
         *self.shared.work.lock().unwrap() = work;
         self.shared
             .x
@@ -784,14 +801,26 @@ impl Overlay for WindowsOverlay {
     }
 
     fn set_state(&self, state: PetState) -> Result<()> {
-        self.shared.state.store(
-            match state {
-                PetState::Walking => 0,
-                PetState::Idle => 1,
-                PetState::Sleeping => 2,
-            },
-            Ordering::Release,
-        );
+        self.shared.state.request(state);
+        wake(&self.shared);
+        Ok(())
+    }
+
+    fn requested_state(&self) -> PetState {
+        self.shared.state.requested()
+    }
+
+    fn suspend(&self) -> Result<()> {
+        // Order matters: go quiet first, then hide. Hiding a still-animating
+        // pet would leave one last frame scheduled against hidden windows.
+        self.shared.state.suspend();
+        wake(&self.shared);
+        self.set_visible(false)
+    }
+
+    fn resume(&self) -> Result<()> {
+        self.shared.state.resume();
+        self.set_visible(true)?;
         wake(&self.shared);
         Ok(())
     }
@@ -887,11 +916,24 @@ impl Overlay for WindowsOverlay {
             let mut cls = [0u16; 128];
             let n = GetClassNameW(fg, &mut cls);
             let name = String::from_utf16_lossy(&cls[..n as usize]);
-            if name == "DigipetHitSurface"
-                || name == "DigipetVisualSurface"
-                || name == "Progman"
-                || name == "WorkerW"
-            {
+            // Several shell surfaces are full-monitor borderless windows that
+            // take the foreground for a moment during ordinary use. Alt+Tab and
+            // Task View both host XamlExplorerHostIslandWindow, which is
+            // exactly monitor-sized -- so a pure geometry test reported
+            // "fullscreen game" on every window switch and the pet blinked out.
+            const SHELL_CLASSES: [&str; 10] = [
+                "DigipetHitSurface",
+                "DigipetVisualSurface",
+                "Progman",
+                "WorkerW",
+                "XamlExplorerHostIslandWindow",
+                "MultitaskingViewFrame",
+                "ForegroundStaging",
+                "Shell_TrayWnd",
+                "Shell_SecondaryTrayWnd",
+                "TaskListThumbnailWnd",
+            ];
+            if SHELL_CLASSES.contains(&name.as_str()) {
                 return Ok(false);
             }
             // A MAXIMISED window is not fullscreen, and must be excluded
@@ -915,7 +957,10 @@ impl Overlay for WindowsOverlay {
                 return Ok(false);
             }
             let m = mi.rcMonitor;
-            Ok(wr.left == m.left && wr.top == m.top && wr.right == m.right && wr.bottom == m.bottom)
+            Ok(wr.left == m.left
+                && wr.top == m.top
+                && wr.right == m.right
+                && wr.bottom == m.bottom)
         }
     }
 }

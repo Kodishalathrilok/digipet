@@ -195,29 +195,49 @@ pub fn run() {
     // Fullscreen watchdog. A companion drawing over someone's game is a bug,
     // so stand down entirely rather than merely pausing.
     //
-    // This is the one remaining periodic wakeup in the process. It runs at
-    // 1.5s, which is far too coarse to show up in a CPU measurement but still
-    // responsive enough that the pet disappears before it is noticed.
+    // The app layer deliberately keeps NO copy of the pet's state. It used to,
+    // seeded once at startup and never updated, which meant the pet resumed the
+    // startup state after a fullscreen app rather than whatever it was actually
+    // doing. suspend()/resume() keep that fact in the platform layer, which is
+    // its only owner.
+    //
+    // This is the one remaining periodic wakeup in the process, at 1.5s -- too
+    // coarse to show up in a CPU measurement, fast enough that the pet is gone
+    // before it is noticed.
+    // Hiding is debounced; coming back is immediate.
+    //
+    // Windows raises transient full-monitor surfaces during ordinary use --
+    // Alt+Tab and Task View are the obvious ones, but the set is open-ended and
+    // chasing it by class name is whack-a-mole. A real fullscreen app persists
+    // across consecutive samples; a switcher overlay does not. Requiring two in
+    // a row costs at most one extra poll before hiding and stops the pet
+    // blinking out every time the user changes window.
+    const CONSECUTIVE_TO_HIDE: u32 = 2;
     let ov = overlay.clone();
-    let resume_state = std::sync::Mutex::new(start_state);
     std::thread::spawn(move || {
         let mut hidden = false;
+        let mut streak: u32 = 0;
         loop {
             std::thread::sleep(std::time::Duration::from_millis(1500));
             let fs = ov.foreground_is_fullscreen().unwrap_or(false);
-            if fs != hidden {
-                hidden = fs;
-                let _ = ov.set_visible(!hidden);
-                if hidden {
-                    // Remember what the pet was doing; forcing a fixed state on
-                    // resume would silently override whatever the app asked for
-                    // -- which is exactly what made a "sleeping" pet measure
-                    // like a walking one.
-                    let _ = ov.set_state(PetState::Sleeping);
-                } else {
-                    let want = *resume_state.lock().unwrap();
-                    let _ = ov.set_state(want);
-                }
+            streak = if fs { streak.saturating_add(1) } else { 0 };
+
+            let want_hidden = if hidden {
+                fs // resume the moment it stops looking fullscreen
+            } else {
+                streak >= CONSECUTIVE_TO_HIDE
+            };
+            if want_hidden == hidden {
+                continue;
+            }
+            hidden = want_hidden;
+            let r = if hidden { ov.suspend() } else { ov.resume() };
+            match r {
+                Ok(()) => eprintln!(
+                    "[overlay] {}",
+                    if hidden { "suspended (fullscreen)" } else { "resumed" }
+                ),
+                Err(e) => eprintln!("[overlay] suspend/resume failed: {e}"),
             }
         }
     });

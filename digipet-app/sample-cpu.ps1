@@ -1,17 +1,31 @@
-# Short CPU sample of the whole digipet process tree, for A/B comparisons.
+# CPU/RAM sample of the digipet process.
+#
+# Deliberately measures ONLY digipet-app.exe. An earlier version of this script
+# also swept msedgewebview2.exe and attributed any whose parent pid matched, a
+# leftover from when the app was 7 processes. There is no webview any more, and
+# Windows recycles pids -- so that sweep could silently fold an unrelated
+# browser process's CPU into the result. It produced a 3.5%-6.9% spread for the
+# same binary, and once reported idle as costing more than walking.
+
 param([int]$Seconds = 60, [string]$Label = "")
+
 $cores = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
-$app = Get-Process digipet-app -ErrorAction SilentlyContinue
-if (-not $app) { Write-Error "not running"; exit 1 }
-$all = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'"
-$ids = @($app.Id)
-for ($i=0; $i -lt 3; $i++) {
-  $ids = (($ids + ($all | Where-Object { $ids -contains $_.ParentProcessId } | ForEach-Object { $_.ProcessId })) | Select-Object -Unique)
+$procs = @(Get-Process digipet-app -ErrorAction SilentlyContinue)
+
+if ($procs.Count -eq 0) { Write-Error "digipet-app is not running"; exit 1 }
+if ($procs.Count -gt 1) {
+    Write-Error "$($procs.Count) digipet-app instances running - kill them and retry"
+    exit 1
 }
-function T { $s=0.0; foreach ($i in $ids) { $p=Get-Process -Id $i -ErrorAction SilentlyContinue; if ($p) { $s += $p.TotalProcessorTime.TotalSeconds } }; $s }
-function M { $s=0.0; foreach ($i in $ids) { $p=Get-Process -Id $i -ErrorAction SilentlyContinue; if ($p) { $s += $p.WorkingSet64 } }; $s/1MB }
-$t0=T; $w0=Get-Date
+
+$p = $procs[0]
+$t0 = $p.TotalProcessorTime
+$w0 = Get-Date
 Start-Sleep -Seconds $Seconds
-$t1=T; $w1=Get-Date
-$cpu = 100*($t1-$t0)/(($w1-$w0).TotalSeconds)
-"{0,-34} {1,7:N2}% of 1 core  {2,6:N2}% of $cores  WS {3,6:N1} MB  procs {4}" -f $Label, $cpu, ($cpu/$cores), (M), $ids.Count
+$p.Refresh()
+$t1 = $p.TotalProcessorTime
+$wall = ((Get-Date) - $w0).TotalSeconds
+
+$ofOne = 100 * ($t1 - $t0).TotalSeconds / $wall
+"{0,-24} {1,6:N2}% of 1 core  {2,5:N2}% of {3}  WS {4,6:N1} MB  pid {5}" -f `
+    $Label, $ofOne, ($ofOne / $cores), $cores, ($p.WorkingSet64 / 1MB), $p.Id
