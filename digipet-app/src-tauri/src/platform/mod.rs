@@ -179,6 +179,10 @@ pub enum OverlayEvent {
     Released,
     /// Cursor is over the pet's solid pixels.
     Hovered,
+    /// The pet arrived at the x set by `set_move_target`.
+    ReachedTarget {
+        x: i32,
+    },
 }
 
 pub type EventSink = Box<dyn Fn(OverlayEvent) + Send + Sync + 'static>;
@@ -229,6 +233,23 @@ pub trait Overlay: Send + Sync {
     /// click-through, so nothing drawn there can ever be clicked. Every
     /// interactive UI in this app has to be a separate native window.
     fn confirm(&self, title: &str, body: &str) -> Result<bool>;
+
+    /// Walk toward this screen x, stopping on arrival and emitting
+    /// `ReachedTarget`. `None` returns the pet to its normal patrol.
+    ///
+    /// Reuses the existing motion clock -- there is one movement loop in this
+    /// program and delivery does not get a second one.
+    fn set_move_target(&self, x: Option<i32>) -> Result<()>;
+
+    /// Show the fetch portal at a screen x, or hide it with `None`.
+    ///
+    /// Position and visibility only; the portal has no artwork yet. It exists
+    /// solely while a delivery is running -- a permanently visible portal
+    /// would be UI, and this is behaviour.
+    fn set_portal(&self, x: Option<i32>) -> Result<()>;
+
+    /// Where the portal is, if it is showing.
+    fn portal_position(&self) -> Option<i32>;
 
     /// Is the foreground window fullscreen (a game, a video, a presentation)?
     fn foreground_is_fullscreen(&self) -> Result<bool>;

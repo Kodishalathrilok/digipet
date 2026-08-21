@@ -100,6 +100,10 @@ struct Shared {
     x: AtomicI32,
     y: AtomicI32,
     dir: AtomicI32,
+    /// Walk toward this x when set; i32::MIN means "no target, patrol".
+    move_target: AtomicI32,
+    /// Portal x, or i32::MIN when hidden. Position only -- no artwork yet.
+    portal_x: AtomicI32,
     frame: AtomicU32,
     state: StateCell,
     dragging: AtomicBool,
@@ -160,6 +164,8 @@ impl WindowsOverlay {
                 x: AtomicI32::new(0),
                 y: AtomicI32::new(0),
                 dir: AtomicI32::new(1),
+                move_target: AtomicI32::new(i32::MIN),
+                portal_x: AtomicI32::new(i32::MIN),
                 frame: AtomicU32::new(0),
                 state: StateCell::new(PetState::Walking),
                 dragging: AtomicBool::new(false),
@@ -710,20 +716,40 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
         // --- motion clock ---------------------------------------------------
         if moving && t >= clocks.next_move {
             let work = *shared.work.lock().unwrap();
+            let max = work.x + work.w - w;
             let mut nx = shared.x.load(Ordering::Acquire);
             let mut d = shared.dir.load(Ordering::Acquire);
-            nx += d * WALK_SPEED;
-            if nx <= work.x {
-                nx = work.x;
-                d = 1;
+            let target = shared.move_target.load(Ordering::Acquire);
+
+            if target != i32::MIN {
+                // Walking to a target. Same clock, same step size -- there is
+                // deliberately only one movement loop in this program.
+                let goal = target.clamp(work.x, max);
+                let delta = goal - nx;
+                if delta.abs() <= WALK_SPEED {
+                    nx = goal;
+                    shared.move_target.store(i32::MIN, Ordering::Release);
+                    shared.x.store(nx, Ordering::Release);
+                    shared.emit(OverlayEvent::ReachedTarget { x: nx });
+                } else {
+                    d = delta.signum();
+                    nx += d * WALK_SPEED;
+                    shared.x.store(nx, Ordering::Release);
+                    shared.dir.store(d, Ordering::Release);
+                }
+            } else {
+                nx += d * WALK_SPEED;
+                if nx <= work.x {
+                    nx = work.x;
+                    d = 1;
+                }
+                if nx >= max {
+                    nx = max;
+                    d = -1;
+                }
+                shared.x.store(nx, Ordering::Release);
+                shared.dir.store(d, Ordering::Release);
             }
-            let max = work.x + work.w - w;
-            if nx >= max {
-                nx = max;
-                d = -1;
-            }
-            shared.x.store(nx, Ordering::Release);
-            shared.dir.store(d, Ordering::Release);
             clocks.next_move = t + MOVE_PERIOD_MS;
             need_move = true;
         }
@@ -943,6 +969,31 @@ impl Overlay for WindowsOverlay {
             );
             Ok(r == IDYES)
         }
+    }
+
+    fn set_move_target(&self, x: Option<i32>) -> Result<()> {
+        self.shared
+            .move_target
+            .store(x.unwrap_or(i32::MIN), Ordering::Release);
+        // Walking is what runs the motion clock; a target is meaningless
+        // without it.
+        if x.is_some() {
+            self.shared.state.request(PetState::Walking);
+        }
+        wake(&self.shared);
+        Ok(())
+    }
+
+    fn set_portal(&self, x: Option<i32>) -> Result<()> {
+        self.shared
+            .portal_x
+            .store(x.unwrap_or(i32::MIN), Ordering::Release);
+        Ok(())
+    }
+
+    fn portal_position(&self) -> Option<i32> {
+        let v = self.shared.portal_x.load(Ordering::Acquire);
+        (v != i32::MIN).then_some(v)
     }
 
     fn foreground_is_fullscreen(&self) -> Result<bool> {

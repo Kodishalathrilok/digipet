@@ -11,6 +11,7 @@
 //! place to put settings UI later -- but it creates no visible window, so no
 //! WebView2 compositing happens at all.
 
+mod delivery;
 mod files;
 mod known_folders;
 mod platform;
@@ -22,6 +23,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use delivery::manager::DeliveryManager;
+use delivery::models::{
+    DeliveryDestination, DeliveryJob, DeliveryOperation, DeliveryStatus, FetchOutcome,
+};
 use files::db::Db;
 use files::models::IndexStatus;
 use files::search::{SearchQuery, SearchResults};
@@ -41,10 +46,12 @@ pub struct AppState {
     index: StatusHandle,
     /// Resolved Known Folder roots. Not paths from the environment: Windows
     /// redirects Desktop/Documents into OneDrive and elsewhere.
-    roots: Mutex<Vec<Root>>,
+    roots: Arc<Mutex<Vec<Root>>>,
     /// Set while a confirmation dialog is up, so a second drop cannot stack a
     /// second modal on top of the first.
     confirming: AtomicBool,
+    /// Owns the delivery FSM. None when the index is unavailable.
+    delivery: Option<Arc<DeliveryManager>>,
     /// Keeps the watcher alive for the process lifetime; dropped on exit.
     _watcher: Mutex<Option<Arc<Mutex<Option<files::watcher::FsWatcher>>>>>,
 }
@@ -123,6 +130,69 @@ fn get_file_metadata(
     let db = state.db.as_ref().ok_or("file index unavailable")?;
     let db = db.lock().unwrap();
     files::search::get_file_metadata(&db.conn, &file_id).map_err(|e| e.to_string())
+}
+
+fn manager(state: &Arc<AppState>) -> Result<Arc<DeliveryManager>, String> {
+    state
+        .delivery
+        .clone()
+        .ok_or_else(|| "delivery unavailable (no file index)".to_string())
+}
+
+/// Create a delivery job. Takes a file_id -- never a path.
+#[tauri::command]
+fn create_delivery_job(
+    state: tauri::State<'_, Arc<AppState>>,
+    file_id: String,
+    destination: DeliveryDestination,
+) -> Result<DeliveryJob, String> {
+    manager(&state)?.create(&file_id, destination, DeliveryOperation::Copy)
+}
+
+#[tauri::command]
+fn get_delivery_job(
+    state: tauri::State<'_, Arc<AppState>>,
+    delivery_id: String,
+) -> Result<Option<DeliveryJob>, String> {
+    Ok(manager(&state)?.get(&delivery_id))
+}
+
+/// Advance the machine by one guarded step. Illegal jumps are refused.
+#[tauri::command]
+fn update_delivery_state(
+    state: tauri::State<'_, Arc<AppState>>,
+    delivery_id: String,
+    status: String,
+) -> Result<DeliveryJob, String> {
+    let to = DeliveryStatus::parse(&status).ok_or_else(|| format!("unknown status: {status}"))?;
+    manager(&state)?.transition(&delivery_id, to, None)
+}
+
+/// Perform the actual copy. Valid only from CAT_DROPPING.
+#[tauri::command]
+fn complete_delivery(
+    state: tauri::State<'_, Arc<AppState>>,
+    delivery_id: String,
+) -> Result<DeliveryJob, String> {
+    manager(&state)?.complete(&delivery_id)
+}
+
+#[tauri::command]
+fn cancel_delivery(
+    state: tauri::State<'_, Arc<AppState>>,
+    delivery_id: String,
+) -> Result<DeliveryJob, String> {
+    manager(&state)?.cancel(&delivery_id)
+}
+
+/// Deterministic stand-in for the future agent. No model, no network.
+#[tauri::command]
+fn mock_fetch_file(
+    state: tauri::State<'_, Arc<AppState>>,
+    query: String,
+) -> Result<FetchOutcome, String> {
+    let db = state.db.as_ref().ok_or("file index unavailable")?;
+    delivery::mock_agent::fetch(&manager(&state)?, db, &query, DeliveryDestination::Desktop)
 }
 
 #[tauri::command]
@@ -250,14 +320,85 @@ pub fn run() {
         .clone()
         .map(|db| files::start_indexing(db, index.clone()));
 
+    let roots_shared = Arc::new(Mutex::new(roots));
+    // Built before AppState because it needs only overlay + db + roots, and
+    // AppState needs it.
+    let delivery = db
+        .clone()
+        .map(|db| DeliveryManager::new(db, overlay.clone(), roots_shared.clone()));
+
     let state = Arc::new(AppState {
         overlay: overlay.clone(),
         db: db.clone(),
         index: index.clone(),
-        roots: Mutex::new(roots),
+        roots: roots_shared.clone(),
         confirming: AtomicBool::new(false),
+        delivery,
         _watcher: Mutex::new(None),
     });
+
+    // Development harness: DIGIPET_MOCK_FETCH="resume" runs the whole mock
+    // fetch once the index is ready and narrates it. There is no IPC client in
+    // this build to call the command from, and this proves the pipeline before
+    // any agent exists. Off unless the variable is set.
+    if let (Ok(query), Some(mgr), Some(dbh)) = (
+        std::env::var("DIGIPET_MOCK_FETCH"),
+        state.delivery.clone(),
+        state.db.clone(),
+    ) {
+        let idx = index.clone();
+        let ov = overlay.clone();
+        std::thread::spawn(move || {
+            // Wait for the initial index rather than racing it.
+            for _ in 0..600 {
+                if matches!(
+                    idx.snapshot().state,
+                    files::models::IndexState::Complete | files::models::IndexState::Failed
+                ) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            eprintln!("[mock] fetch {query:?}");
+            match delivery::mock_agent::fetch(
+                &mgr,
+                &dbh,
+                &query,
+                delivery::models::DeliveryDestination::Desktop,
+            ) {
+                Ok(FetchOutcome::Started { delivery_id, name, .. }) => {
+                    eprintln!("[mock] selected {name}, delivery {delivery_id}");
+                    let mut last = String::new();
+                    for _ in 0..300 {
+                        if let Some(j) = mgr.get(&delivery_id) {
+                            let now = j.status.as_str().to_string();
+                            if now != last {
+                                eprintln!(
+                                    "[mock] {now}  portal={:?} pet_x={}",
+                                    ov.portal_position(),
+                                    ov.position().0
+                                );
+                                last = now;
+                            }
+                            if j.status.is_terminal() {
+                                eprintln!(
+                                    "[mock] final={} delivered_path={:?} error={:?}",
+                                    j.status.as_str(),
+                                    j.delivered_path,
+                                    j.error
+                                );
+                                eprintln!("[mock] portal_after={:?}", ov.portal_position());
+                                break;
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                }
+                Ok(other) => eprintln!("[mock] {other:?}"),
+                Err(e) => eprintln!("[mock] error: {e}"),
+            }
+        });
+    }
 
     // Hold the watcher for the process lifetime; dropping it stops the thread.
     *state._watcher.lock().unwrap() = watcher_handle;
@@ -297,6 +438,13 @@ pub fn run() {
                 }
                 OverlayEvent::Released => {
                     let _ = st.overlay.set_state(PetState::Walking);
+                }
+                OverlayEvent::ReachedTarget { .. } => {
+                    // The platform reports arrival; only delivery knows what
+                    // that arrival meant.
+                    if let Some(m) = st.delivery.as_ref() {
+                        m.on_reached_target();
+                    }
                 }
                 OverlayEvent::Moved { .. } | OverlayEvent::Hovered => {}
             }),
@@ -378,6 +526,12 @@ pub fn run() {
             search_files,
             search_projects,
             get_file_metadata,
+            create_delivery_job,
+            get_delivery_job,
+            update_delivery_state,
+            complete_delivery,
+            cancel_delivery,
+            mock_fetch_file,
             set_state
         ])
         .build(tauri::generate_context!())
