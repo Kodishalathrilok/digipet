@@ -1,0 +1,22 @@
+# Build output
+target/
+node_modules/
+dist/
+digipet-app/src-tauri/gen/schemas/
+
+# Toolchain installers -- large, reproducible, not source
+_tools/
+
+# Generated debug artefacts from the probe and asset pipeline
+art-test/
+*.log
+p0-*.log
+p0-pos.txt
+
+# Scratch test fixtures
+droptest/
+
+# OS / editor
+Thumbs.db
+desktop.ini
+.DS_Store

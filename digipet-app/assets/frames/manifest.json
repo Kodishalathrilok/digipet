@@ -1,0 +1,11 @@
+{
+  "canvas": [
+    360,
+    241
+  ],
+  "animations": {
+    "walk": 12,
+    "idle": 8,
+    "sleep": 6
+  }
+}

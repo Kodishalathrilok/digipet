@@ -1,0 +1,50 @@
+{
+  "canvas": [
+    360,
+    241
+  ],
+  "joints": {
+    "head": [
+      257,
+      122
+    ],
+    "ear": [
+      299,
+      53
+    ],
+    "tail": [
+      98,
+      113
+    ],
+    "leg_fr": [
+      310,
+      164
+    ],
+    "leg_fl": [
+      246,
+      171
+    ],
+    "leg_br": [
+      188,
+      186
+    ],
+    "leg_bl": [
+      137,
+      175
+    ],
+    "body": [
+      184,
+      137
+    ]
+  },
+  "parent": {
+    "body": null,
+    "head": "body",
+    "ear": "head",
+    "tail": "body",
+    "leg_fr": "body",
+    "leg_fl": "body",
+    "leg_br": "body",
+    "leg_bl": "body"
+  }
+}

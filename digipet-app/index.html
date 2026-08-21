@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>digipet</title>
+    <style>
+      /* The whole page must be transparent: anything opaque here would show up
+         as a grey sheet covering the user's screen. */
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        /* Belt and braces -- the window is already WS_EX_TRANSPARENT. */
+        pointer-events: none;
+        user-select: none;
+      }
+      #stage { display: block; width: 100%; height: 100%; }
+      /* Debug HUD, toggled from Rust. Never interactive. */
+      #hud {
+        position: fixed; top: 8px; left: 8px;
+        font: 12px/1.5 ui-monospace, Consolas, monospace;
+        color: #9fe;
+        background: rgba(0,0,0,.55);
+        padding: 6px 9px; border-radius: 6px;
+        white-space: pre; pointer-events: none;
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="stage"></canvas>
+    <div id="hud"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

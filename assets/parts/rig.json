@@ -1,0 +1,77 @@
+{
+  "canvas": [
+    360,
+    241
+  ],
+  "config": {
+    "leg_amp": 26.0,
+    "stance": 0.62,
+    "bob": 3.0
+  },
+  "parts": {
+    "body": {
+      "z": 3,
+      "parent": null,
+      "pivot": [
+        184,
+        137
+      ]
+    },
+    "ear": {
+      "z": 5,
+      "parent": "head",
+      "pivot": [
+        299,
+        53
+      ]
+    },
+    "head": {
+      "z": 4,
+      "parent": "body",
+      "pivot": [
+        257,
+        122
+      ]
+    },
+    "leg_bl": {
+      "z": 1,
+      "parent": "body",
+      "pivot": [
+        137,
+        175
+      ]
+    },
+    "leg_br": {
+      "z": 6,
+      "parent": "body",
+      "pivot": [
+        188,
+        186
+      ]
+    },
+    "leg_fl": {
+      "z": 2,
+      "parent": "body",
+      "pivot": [
+        246,
+        171
+      ]
+    },
+    "leg_fr": {
+      "z": 7,
+      "parent": "body",
+      "pivot": [
+        310,
+        164
+      ]
+    },
+    "tail": {
+      "z": 0,
+      "parent": "body",
+      "pivot": [
+        98,
+        113
+      ]
+    }
+  }
+}
