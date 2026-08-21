@@ -1,11 +1,57 @@
 {
   "canvas": [
-    360,
-    241
+    310,
+    263
   ],
-  "animations": {
-    "walk": 12,
-    "idle": 8,
-    "sleep": 6
-  }
+  "frames": [
+    {
+      "file": "walk_01.png",
+      "solid_px": 27500
+    },
+    {
+      "file": "walk_02.png",
+      "solid_px": 25631
+    },
+    {
+      "file": "walk_03.png",
+      "solid_px": 25648
+    },
+    {
+      "file": "walk_04.png",
+      "solid_px": 26133
+    },
+    {
+      "file": "walk_05.png",
+      "solid_px": 26296
+    },
+    {
+      "file": "walk_06.png",
+      "solid_px": 24349
+    },
+    {
+      "file": "walk_07.png",
+      "solid_px": 25431
+    },
+    {
+      "file": "walk_08.png",
+      "solid_px": 25775
+    },
+    {
+      "file": "walk_09.png",
+      "solid_px": 28027
+    },
+    {
+      "file": "walk_10.png",
+      "solid_px": 24434
+    },
+    {
+      "file": "walk_11.png",
+      "solid_px": 24283
+    },
+    {
+      "file": "walk_12.png",
+      "solid_px": 25497
+    }
+  ],
+  "source": "ChatGPT Image Aug 21, 2026, 01_22_29 PM.png"
 }
