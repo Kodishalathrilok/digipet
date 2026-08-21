@@ -86,6 +86,24 @@ fn is_same(a: &Path, b: &Path) -> bool {
     components_ci(a) == components_ci(b)
 }
 
+/// Canonicalise each root once.
+///
+/// `validate` re-canonicalises on every call, which is fine for a handful of
+/// interactive operations but not for an indexer touching thousands of paths.
+/// The indexer resolves once with this and then uses `contains`, so both share
+/// exactly one containment implementation -- there is no second security model.
+pub fn resolve_roots(roots: &[Root]) -> Vec<PathBuf> {
+    roots
+        .iter()
+        .filter_map(|r| r.path.canonicalize().ok())
+        .collect()
+}
+
+/// Is an already-resolved path inside any already-resolved root?
+pub fn contains(resolved_roots: &[PathBuf], resolved: &Path) -> bool {
+    resolved_roots.iter().any(|r| is_inside(resolved, r))
+}
+
 fn is_inside(child: &Path, root: &Path) -> bool {
     let c = components_ci(child);
     let r = components_ci(root);

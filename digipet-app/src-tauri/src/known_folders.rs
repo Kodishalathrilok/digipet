@@ -17,6 +17,8 @@ pub enum FolderKind {
     Desktop,
     Documents,
     Downloads,
+    /// Where the database lives. Never indexed, never an allowlisted root.
+    LocalAppData,
 }
 
 impl FolderKind {
@@ -25,6 +27,7 @@ impl FolderKind {
             FolderKind::Desktop => "Desktop",
             FolderKind::Documents => "Documents",
             FolderKind::Downloads => "Downloads",
+            FolderKind::LocalAppData => "LocalAppData",
         }
     }
 
@@ -66,14 +69,15 @@ impl Root {
 pub fn resolve(kind: FolderKind) -> Option<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{
-        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, SHGetKnownFolderPath,
-        KNOWN_FOLDER_FLAG,
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
+        SHGetKnownFolderPath, KNOWN_FOLDER_FLAG,
     };
 
     let id = match kind {
         FolderKind::Desktop => FOLDERID_Desktop,
         FolderKind::Documents => FOLDERID_Documents,
         FolderKind::Downloads => FOLDERID_Downloads,
+        FolderKind::LocalAppData => FOLDERID_LocalAppData,
     };
 
     unsafe {
@@ -90,6 +94,17 @@ pub fn resolve(kind: FolderKind) -> Option<PathBuf> {
 #[cfg(not(target_os = "windows"))]
 pub fn resolve(_kind: FolderKind) -> Option<PathBuf> {
     None
+}
+
+/// Where the app keeps its own state -- the SQLite database and its journal
+/// files. Deliberately NOT under Documents/Desktop/Downloads: the indexer
+/// walks those, and an index that contains its own database is both pointless
+/// and self-perturbing.
+pub fn app_data_dir() -> Option<PathBuf> {
+    let base = resolve(FolderKind::LocalAppData)?;
+    let dir = base.join("digipet");
+    std::fs::create_dir_all(&dir).ok()?;
+    dir.canonicalize().ok()
 }
 
 /// The roots the app indexes and delivers into by default.

@@ -11,6 +11,7 @@
 //! place to put settings UI later -- but it creates no visible window, so no
 //! WebView2 compositing happens at all.
 
+mod files;
 mod known_folders;
 mod platform;
 mod safepath;
@@ -20,6 +21,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use files::db::Db;
+use files::models::IndexStatus;
+use files::status::StatusHandle;
 use known_folders::Root;
 use platform::{Overlay, OverlayEvent, PetState};
 use safepath::Policy;
@@ -28,6 +32,10 @@ use sprites::SpriteBank;
 
 pub struct AppState {
     overlay: Arc<dyn Overlay>,
+    /// Opened lazily-ish at startup; None only if the app data directory is
+    /// unavailable, in which case the pet still runs without file features.
+    db: Option<Arc<Mutex<Db>>>,
+    index: StatusHandle,
     /// Resolved Known Folder roots. Not paths from the environment: Windows
     /// redirects Desktop/Documents into OneDrive and elsewhere.
     roots: Mutex<Vec<Root>>,
@@ -66,6 +74,13 @@ fn get_allowlist(state: tauri::State<'_, Arc<AppState>>) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// Progress of the background index. Safe to call at any time; it reads
+/// atomics and never blocks the indexer or the pet.
+#[tauri::command]
+fn index_status(state: tauri::State<'_, Arc<AppState>>) -> IndexStatus {
+    state.index.snapshot()
 }
 
 #[tauri::command]
@@ -173,11 +188,35 @@ pub fn run() {
         eprintln!("[roots] WARNING: no known folders resolved");
     }
 
+    // Database + index. Failure here must not stop the pet from running, so
+    // it degrades to "no file features" rather than aborting startup.
+    let index = StatusHandle::new();
+    let db = match files::open_and_sync_roots() {
+        Ok(db) => {
+            if let Some(p) = files::db_path() {
+                eprintln!("[db] {}", safepath::display_path(&p).display());
+            }
+            Some(db)
+        }
+        Err(e) => {
+            eprintln!("[db] unavailable, file features disabled: {e}");
+            None
+        }
+    };
+
     let state = Arc::new(AppState {
         overlay: overlay.clone(),
+        db: db.clone(),
+        index: index.clone(),
         roots: Mutex::new(roots),
         confirming: AtomicBool::new(false),
     });
+
+    // Indexing runs on its own thread. It must never touch the pet thread,
+    // which owns animation, hit-testing and the drop target.
+    if let Some(db) = db {
+        files::start_indexing(db, index);
+    }
 
     // Start state, so CPU can be measured per state without a rebuild:
     //   DIGIPET_STATE=walking | idle | sleeping
@@ -288,6 +327,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_work_area,
             get_allowlist,
+            index_status,
             set_state
         ])
         .build(tauri::generate_context!())
