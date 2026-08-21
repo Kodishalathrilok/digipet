@@ -230,18 +230,73 @@ impl WhisperStt {
         if samples.is_empty() {
             return Err(VoiceError::NoSpeech);
         }
+        // Hand Whisper the speech and nothing else.
+        //
+        // Push-to-talk means the user presses, thinks, then speaks, so a
+        // five-second window routinely holds one second of words and four of
+        // room noise. Whisper does not ignore that noise -- it explains it,
+        // and every transcript from this microphone opened with an invented
+        // clause: "And I will...", "And that's...", "Hello,...". Trimming to
+        // the spoken span removes the thing being explained.
+        let speech = trim_to_speech(samples);
+        let Some(speech) = speech else {
+            // Nothing rose above the noise floor. Saying so is right; letting
+            // the model invent a sentence from hiss is how a quiet room turns
+            // into a command.
+            return Err(VoiceError::NoSpeech);
+        };
+        let samples = speech;
+
         self.with_context(|ctx| {
             let mut state = ctx
                 .create_state()
                 .map_err(|e| VoiceError::Platform(format!("whisper state: {e}")))?;
 
-            // Greedy decoding. Beam search is meaningfully slower for short
-            // command phrases and did not justify itself here; if accuracy on
-            // filenames proves marginal, this is the first dial to turn.
-            let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+            // Beam search rather than greedy. Greedy was chosen first on the
+            // reasoning that short commands are easy; real speech from a real
+            // microphone said otherwise -- "fetch my voice test" came back as
+            // "And all of which my failures". Greedy commits to the first
+            // plausible token and cannot recover, which on noisy input is how
+            // a command turns into a fluent unrelated sentence. Five beams
+            // costs a few hundred milliseconds on a one-second utterance.
+            let mut params = FullParams::new(SamplingStrategy::BeamSearch {
+                beam_size: 5,
+                patience: 0.0,
+            });
             params.set_n_threads(INFERENCE_THREADS);
             params.set_language(Some("en"));
             params.set_translate(false);
+
+            // No initial prompt, and that is a correction rather than an
+            // omission.
+            //
+            // Biasing decoding toward this product's vocabulary sounded free:
+            // tell the model that "fetch", "file" and "project" are likely and
+            // it should stop preferring acoustically similar everyday words.
+            // It is not free. Whisper treats the prompt as text to *continue*,
+            // so a prompt written as imperative sentences -- "Fetch my resume.
+            // Bring me the file." -- gave "And I will fetch my files." for
+            // audio that said "fetch my voice test". The words it invented
+            // were the words in the prompt: it was partly transcribing me
+            // rather than the speaker.
+            //
+            // A bare word list would continue less readily, but the failure
+            // mode is the same in kind and silent when it happens, which is
+            // the worst property a fix can have. Better to accept an honest
+            // mis-hearing than to seed one.
+
+            // Temperature fallback: if a decode comes out incoherent by the
+            // model's own measure, retry warmer instead of returning the first
+            // confident-sounding guess. This is the mechanism that catches the
+            // failure mode where near-silence becomes an invented sentence.
+            params.set_temperature(0.0);
+            params.set_temperature_inc(0.2);
+            params.set_entropy_thold(2.4);
+            params.set_logprob_thold(-1.0);
+            // Do not emit tokens for non-speech sounds; breathing and keyboard
+            // noise are not commands.
+            params.set_suppress_nst(true);
+
             // Each press is a standalone command; carrying context between
             // utterances makes the model "helpfully" continue the last one.
             params.set_no_context(true);
@@ -426,4 +481,55 @@ impl SttSession for WhisperSession {
     fn is_complete(&self) -> bool {
         self.capture.as_ref().map(|c| c.is_full()).unwrap_or(true)
     }
+}
+
+/// Narrow a recording to the part that actually contains speech.
+///
+/// Deliberately crude: frame energy against a noise floor measured from the
+/// recording itself, not a fixed threshold. A fixed threshold would need
+/// tuning per microphone and per room, and would be wrong on the next machine.
+/// Taking the quietest tenth of frames as "this is what silence sounds like
+/// here" adapts automatically to a hissy laptop array or a quiet headset.
+///
+/// Returns `None` when nothing rises above the floor, which is the honest
+/// answer for a room where nobody spoke.
+fn trim_to_speech(samples: &[f32]) -> Option<&[f32]> {
+    /// 20 ms at 16 kHz. Short enough to catch a single word, long enough that
+    /// one loud click does not count as speech.
+    const FRAME: usize = 320;
+    /// Speech has to be this many times louder than the noise floor. Low
+    /// enough for a softly spoken command, high enough to reject fan noise.
+    const OVER_FLOOR: f32 = 3.0;
+    /// An absolute floor as well, so a *completely* silent recording -- where
+    /// the noise floor is zero and everything is infinitely above it -- does
+    /// not register as speech.
+    const MIN_SPEECH_RMS: f32 = 0.004;
+    /// Keep this much either side, so the first consonant and the last
+    /// syllable are not clipped by the detector.
+    const MARGIN_FRAMES: usize = 8; // 160 ms
+
+    if samples.len() < FRAME * 2 {
+        return Some(samples);
+    }
+
+    let energies: Vec<f32> = samples
+        .chunks(FRAME)
+        .map(|f| (f.iter().map(|s| s * s).sum::<f32>() / f.len() as f32).sqrt())
+        .collect();
+
+    // The noise floor, as the tenth percentile of frame energy.
+    let mut sorted = energies.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let floor = sorted[sorted.len() / 10];
+    let threshold = (floor * OVER_FLOOR).max(MIN_SPEECH_RMS);
+
+    let first = energies.iter().position(|e| *e > threshold)?;
+    let last = energies.iter().rposition(|e| *e > threshold)?;
+
+    let start = first.saturating_sub(MARGIN_FRAMES) * FRAME;
+    let end = ((last + MARGIN_FRAMES + 1) * FRAME).min(samples.len());
+    if end <= start {
+        return None;
+    }
+    Some(&samples[start..end])
 }

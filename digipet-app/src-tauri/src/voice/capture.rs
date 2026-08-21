@@ -166,8 +166,8 @@ mod windows_impl {
     use windows::Win32::Media::Audio::{
         eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
         MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVE_FORMAT_PCM,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
+        WAVE_FORMAT_PCM,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -235,12 +235,22 @@ mod windows_impl {
                 // whatever the microphone array actually produces. Without it,
                 // Initialize fails on any device not natively at 16 kHz mono,
                 // which is nearly all of them.
+                // AUTOCONVERTPCM without SRC_DEFAULT_QUALITY, deliberately.
+                //
+                // The microphone runs at 48 kHz and Whisper needs 16 kHz, so
+                // something has to resample. `SRC_DEFAULT_QUALITY` asks for the
+                // converter optimised for speed rather than quality -- which is
+                // the wrong side of that trade when the consumer is a speech
+                // model rather than a meter. The saving is microseconds on a
+                // signal we then spend a second transcribing.
+                //
+                // Set in the first version without thinking it through, then
+                // removed after real-voice recognition came out far worse than
+                // the synthesized-speech benchmark predicted.
                 client
                     .Initialize(
                         AUDCLNT_SHAREMODE_SHARED,
-                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK
-                            | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
-                            | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
                         BUFFER_DURATION_HNS,
                         0,
                         &format,

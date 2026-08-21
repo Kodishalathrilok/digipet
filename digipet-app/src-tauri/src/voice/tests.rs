@@ -1423,3 +1423,121 @@ fn manual_model_shootout() {
     }
     eprintln!("\nSame audio, both models. Judge on the transcript you actually said.");
 }
+
+/// Hear exactly what DigiPet recorded.
+///
+/// The one diagnostic that separates "capture is mangling the audio" from
+/// "the model cannot understand this speaker". Both produce the same symptom
+/// -- a fluent transcript with no relation to what was said -- and they have
+/// completely different fixes, so guessing between them is wasted effort.
+///
+/// This writes a WAV, which the product never does and a test enforces it
+/// never does. That rule is about the product, not about a diagnostic the user
+/// runs on their own machine, but it is not something to do quietly: it is
+/// opt-in, it lives here rather than in `capture.rs`, the file goes to a
+/// scratch directory, and it is deleted before the test returns.
+///
+/// ```text
+///   $env:DIGIPET_ALLOW_AUDIO_DUMP = "1"
+///   cargo test --lib -- --ignored --nocapture manual_hear_what_it_recorded
+/// ```
+#[cfg(windows)]
+#[test]
+#[ignore = "records, plays audio aloud, and needs explicit opt-in"]
+fn manual_hear_what_it_recorded() {
+    use super::capture::Capture;
+    use super::whisper::WhisperStt;
+
+    if std::env::var("DIGIPET_ALLOW_AUDIO_DUMP").as_deref() != Ok("1") {
+        eprintln!("This test writes one temporary WAV so you can hear what was");
+        eprintln!("captured, then deletes it. Nothing else in DigiPet writes audio.");
+        eprintln!("To allow it:");
+        eprintln!("  $env:DIGIPET_ALLOW_AUDIO_DUMP = \"1\"");
+        return;
+    }
+
+    let seconds: u64 = std::env::var("DIGIPET_LISTEN_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5);
+
+    let capture = match Capture::start() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("could not open the microphone: {e}");
+            return;
+        }
+    };
+    eprintln!("\nListening... say \"fetch my voice test\" ({seconds}s)");
+    for r in (1..=seconds).rev() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        eprintln!("  {r}");
+    }
+    let samples = match capture.finish() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("no audio: {e}");
+            return;
+        }
+    };
+
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    eprintln!(
+        "\ncaptured {:.1}s, peak {:.0} dBFS",
+        samples.len() as f32 / super::capture::SAMPLE_RATE as f32,
+        20.0 * peak.max(1e-9).log10()
+    );
+
+    let dir = scratch("hear");
+    let wav = dir.join("captured.wav");
+    write_wav_16k_mono(&wav, &samples);
+
+    eprintln!("\nPlaying it back -- listen for whether it sounds like you:");
+    eprintln!("  too fast or high-pitched -> the sample rate is wrong");
+    eprintln!("  choppy or stuttering     -> the capture is dropping buffers");
+    eprintln!("  clear and normal         -> capture is fine, the model is the limit");
+    let script = format!(
+        "(New-Object Media.SoundPlayer '{}').PlaySync()",
+        wav.display()
+    );
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .status();
+
+    if let Ok(stt) = WhisperStt::new() {
+        match stt.transcribe(&samples) {
+            Ok(t) => eprintln!("\nWhisper heard: {:?}  (conf {:?})", t.text, t.confidence),
+            Err(e) => eprintln!("\nWhisper heard nothing: {e}"),
+        }
+        stt.unload();
+    }
+
+    // Gone before the test returns, whatever happened above.
+    let _ = std::fs::remove_dir_all(&dir);
+    eprintln!("\ntemporary audio deleted");
+}
+
+/// Minimal 16-bit mono WAV writer, for the diagnostic above and nothing else.
+#[cfg(windows)]
+fn write_wav_16k_mono(path: &Path, samples: &[f32]) {
+    let rate = super::capture::SAMPLE_RATE;
+    let data: Vec<u8> = samples
+        .iter()
+        .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes())
+        .collect();
+    let mut out = Vec::with_capacity(44 + data.len());
+    out.extend(b"RIFF");
+    out.extend(((36 + data.len()) as u32).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes()); // PCM header size
+    out.extend(1u16.to_le_bytes()); // format: PCM
+    out.extend(1u16.to_le_bytes()); // channels
+    out.extend(rate.to_le_bytes());
+    out.extend((rate * 2).to_le_bytes()); // byte rate
+    out.extend(2u16.to_le_bytes()); // block align
+    out.extend(16u16.to_le_bytes()); // bits per sample
+    out.extend(b"data");
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    std::fs::write(path, out).unwrap();
+}
