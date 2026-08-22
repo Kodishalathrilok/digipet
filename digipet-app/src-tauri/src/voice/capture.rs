@@ -162,11 +162,13 @@ impl Drop for Capture {
 #[cfg(windows)]
 mod windows_impl {
     use super::*;
+    use windows::core::Interface;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::Media::Audio::{
-        eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
-        MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
+        eCapture, eConsole, AudioCategory_Speech, AudioClientProperties, IAudioCaptureClient,
+        IAudioClient, IAudioClient2, IMMDeviceEnumerator, MMDeviceEnumerator,
+        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMOPTIONS_RAW, WAVEFORMATEX,
         WAVE_FORMAT_PCM,
     };
     use windows::Win32::System::Com::{
@@ -217,6 +219,25 @@ mod windows_impl {
                     .Activate(CLSCTX_ALL, None)
                     .map_err(|e| VoiceError::NoMicrophone(format!("{e}")))?;
 
+                // A raw stream was tried here and removed. Recording it for
+                // whoever reaches for it next, because the reasoning is sound
+                // and the result still was not.
+                //
+                // Laptop mic arrays run a chain of audio processing objects --
+                // noise suppression, AEC, beamforming, AGC -- tuned for video
+                // calls rather than recognisers, and the usual advice is to
+                // bypass them with AUDCLNT_STREAMOPTIONS_RAW via
+                // IAudioClient2::SetClientProperties before Initialize.
+                //
+                // Intel Smart Sound accepted it, and recognition did not
+                // improve. What did change is that the unprocessed stream
+                // carries far more background noise, so the silence trimmer
+                // found speech across 4.4 seconds of a five-second window
+                // instead of 1.6 -- handing Whisper back the noise that
+                // trimming exists to remove. Measurably worse, for no measured
+                // gain, so it is gone rather than kept on the theory that it
+                // ought to help.
+
                 // 16-bit PCM rather than float: AUTOCONVERTPCM is reliable for
                 // integer formats across drivers, and i16 -> f32 is one
                 // division. Asking for float here occasionally trips the
@@ -234,8 +255,8 @@ mod windows_impl {
                 // AUTOCONVERTPCM makes Windows resample and downmix from
                 // whatever the microphone array actually produces. Without it,
                 // Initialize fails on any device not natively at 16 kHz mono,
-                // which is nearly all of them.
-                // AUTOCONVERTPCM without SRC_DEFAULT_QUALITY, deliberately.
+                // which is nearly all of them. Deliberately without
+                // SRC_DEFAULT_QUALITY.
                 //
                 // The microphone runs at 48 kHz and Whisper needs 16 kHz, so
                 // something has to resample. `SRC_DEFAULT_QUALITY` asks for the

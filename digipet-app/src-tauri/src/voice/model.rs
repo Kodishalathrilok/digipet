@@ -61,6 +61,26 @@ pub const KNOWN_MODELS: &[ModelSpec] = &[
         approx_bytes: 59_700_000,
         min_bytes: 40_000_000,
     },
+    // Available, not default. Originally ruled out on memory: this machine
+    // runs with well under a gigabyte free, and a resident `small.en` would
+    // have been indefensible.
+    //
+    // Lazy loading changed that calculus. The model is loaded on a press and
+    // unloaded after an idle timeout, so its cost is a spike lasting one
+    // transcription rather than a permanent tenant. That is a different
+    // question from the one the original decision answered.
+    //
+    // It earns its place because `tiny.en` and `base.en` both failed on a real
+    // speaker with an accent in a room with background noise -- not marginally,
+    // but on every phrase, with high confidence. Model capacity is the one
+    // variable left after capture was verified correct by ear.
+    ModelSpec {
+        name: "small.en",
+        file_name: "ggml-small.en-q5_1.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin",
+        approx_bytes: 190_000_000,
+        min_bytes: 120_000_000,
+    },
 ];
 
 pub fn spec_for(name: &str) -> Option<&'static ModelSpec> {
