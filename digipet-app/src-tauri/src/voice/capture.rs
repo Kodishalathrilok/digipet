@@ -162,13 +162,11 @@ impl Drop for Capture {
 #[cfg(windows)]
 mod windows_impl {
     use super::*;
-    use windows::core::Interface;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::Media::Audio::{
-        eCapture, eConsole, AudioCategory_Speech, AudioClientProperties, IAudioCaptureClient,
-        IAudioClient, IAudioClient2, IMMDeviceEnumerator, MMDeviceEnumerator,
-        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-        AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMOPTIONS_RAW, WAVEFORMATEX,
+        eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
+        MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
         WAVE_FORMAT_PCM,
     };
     use windows::Win32::System::Com::{

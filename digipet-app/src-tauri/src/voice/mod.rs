@@ -34,6 +34,8 @@ pub mod whisper;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trace;
 
 use std::sync::{Arc, Mutex};
 

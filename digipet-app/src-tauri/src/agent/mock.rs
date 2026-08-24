@@ -15,63 +15,13 @@
 //! "fetch my resume"; it does not handle "grab that thing I was editing before
 //! lunch". That gap is exactly what a real model is for.
 
+use super::command::{self, Intent};
 use super::errors::AgentError;
 use super::models::{
     AgentAction, AgentContext, CreateDeliveryArgs, DeliveryIdArgs, SearchFilesArgs, ToolCall,
     ToolResultSummary,
 };
 use crate::delivery::models::{DeliveryDestination, DeliveryOperation};
-
-/// Words that carry no search signal. Stripping them turns "cat can you fetch
-/// my resume please" into "resume", which is what the index wants.
-const FILLER: &[&str] = &[
-    "cat", "kitty", "please", "can", "you", "could", "would", "hey", "ok", "okay", "now", "the",
-    "a", "an", "my", "me", "for", "and", "it", "that", "this", "some", "just", "go", "i", "want",
-    "need", "up", "over", "here", "there", "thing", "file", "one",
-    // Greetings, for a reason worth recording. Whisper does not return an
-    // empty transcript when handed near-silence -- it invents fluent speech,
-    // and a leading greeting is its favourite. Saying "fetch my files" into a
-    // microphone that was still opening produced "Hello, fetch my files", and
-    // without these the query became `hello files` rather than `files`.
-    // Nobody names a file after a greeting, so dropping them costs nothing and
-    // absorbs the most common hallucination.
-    "hello", "hi", "hiya", "yo",
-];
-
-/// Verbs that mean "deliver this to me".
-const FETCH_VERBS: &[&str] = &[
-    "fetch", "bring", "get", "grab", "carry", "deliver", "retrieve", "pick",
-];
-
-/// Verbs that mean "just tell me".
-const FIND_VERBS: &[&str] = &["find", "search", "look", "where", "locate", "list", "show"];
-
-const CANCEL_VERBS: &[&str] = &["cancel", "stop", "abort", "nevermind", "never"];
-
-/// Destinations that are not the desktop, so the mock can decline clearly
-/// rather than silently delivering somewhere the user did not ask for.
-const OTHER_DESTINATIONS: &[&str] = &[
-    "documents",
-    "downloads",
-    "folder",
-    "email",
-    "mail",
-    "onedrive",
-    "cloud",
-    "printer",
-    "usb",
-    "drive",
-    "trash",
-    "recycle",
-];
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Intent {
-    Fetch,
-    Find,
-    Cancel,
-    Unknown,
-}
 
 pub struct MockAgentProvider;
 
@@ -104,11 +54,9 @@ impl super::provider::AgentProvider for MockAgentProvider {
 // ------------------------------------------------------------------ step one
 
 fn first_action(request: &str) -> AgentAction {
-    let words = words_of(request);
-    let intent = intent_of(&words);
-    let subject = subject_of(&words);
+    let parsed = command::parse(request);
 
-    match intent {
+    match parsed.intent {
         Intent::Cancel => {
             // Cancelling needs an id, and the mock has no memory of past turns
             // beyond this request. Rather than cancel "whatever is running" --
@@ -117,11 +65,22 @@ fn first_action(request: &str) -> AgentAction {
                 message: "Tell me which delivery to cancel, or press the stop button.".into(),
             }
         }
-        Intent::Unknown if subject.is_empty() => AgentAction::Respond {
-            message: "Ask me to fetch a file by name, like \"fetch my resume\".".into(),
+        // No command verb was heard. Almost always this is speech that was not
+        // meant as an instruction, or a transcript too damaged to read as one.
+        // Either way, guessing would mean acting on a remark.
+        Intent::Unknown => match parsed.refused_destination {
+            // Unless a destination was named. "email this to my documents" has
+            // no verb this system knows, but it is unambiguously a request for
+            // something it cannot do, and saying so beats asking to rephrase.
+            Some(other) => AgentAction::Respond {
+                message: format!("I can only bring files to the desktop, not to {other}."),
+            },
+            None => AgentAction::Respond {
+                message: "Ask me to fetch a file by name, like \"fetch my resume\".".into(),
+            },
         },
-        _ => {
-            if subject.is_empty() {
+        Intent::Fetch | Intent::Find => {
+            if parsed.query.is_empty() {
                 return AgentAction::NeedsClarification {
                     message: "Which file should I fetch?".into(),
                     options: Vec::new(),
@@ -129,15 +88,15 @@ fn first_action(request: &str) -> AgentAction {
             }
             // A destination the system cannot honour is refused before the cat
             // moves, not after the file lands in the wrong place.
-            if let Some(other) = named_other_destination(&words) {
+            if let Some(other) = parsed.refused_destination {
                 return AgentAction::Respond {
                     message: format!("I can only bring files to the desktop, not to {other}."),
                 };
             }
             AgentAction::ToolCall {
                 call: ToolCall::SearchFiles(SearchFilesArgs {
-                    query: subject.join(" "),
-                    extension: extension_of(&words),
+                    query: parsed.query,
+                    extension: parsed.extension,
                     ..Default::default()
                 }),
             }
@@ -148,9 +107,9 @@ fn first_action(request: &str) -> AgentAction {
 // ----------------------------------------------------------------- step two+
 
 fn follow_up(request: &str, summary: &ToolResultSummary) -> AgentAction {
-    let words = words_of(request);
-    let intent = intent_of(&words);
-    let subject = subject_of(&words).join(" ");
+    let parsed = command::parse(request);
+    let intent = parsed.intent;
+    let subject = parsed.query;
 
     match summary {
         ToolResultSummary::Empty => AgentAction::Respond {
@@ -215,78 +174,13 @@ fn follow_up(request: &str, summary: &ToolResultSummary) -> AgentAction {
     }
 }
 
-// ------------------------------------------------------------------- parsing
-
-fn words_of(request: &str) -> Vec<String> {
-    request
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| w.to_string())
-        .collect()
-}
-
-fn intent_of(words: &[String]) -> Intent {
-    if words.iter().any(|w| CANCEL_VERBS.contains(&w.as_str())) {
-        return Intent::Cancel;
-    }
-    if words.iter().any(|w| FETCH_VERBS.contains(&w.as_str())) {
-        return Intent::Fetch;
-    }
-    if words.iter().any(|w| FIND_VERBS.contains(&w.as_str())) {
-        return Intent::Find;
-    }
-    Intent::Unknown
-}
-
-/// What is left once the verbs, the filler and the destination phrase are gone.
-fn subject_of(words: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut skipping_destination = false;
-    for w in words {
-        // "to my desktop" and everything after it describes where, not what.
-        if w == "to" || w == "onto" || w == "into" {
-            skipping_destination = true;
-            continue;
-        }
-        if skipping_destination {
-            continue;
-        }
-        if FETCH_VERBS.contains(&w.as_str())
-            || FIND_VERBS.contains(&w.as_str())
-            || CANCEL_VERBS.contains(&w.as_str())
-            || FILLER.contains(&w.as_str())
-            || w == "desktop"
-            || w == "screen"
-        {
-            continue;
-        }
-        out.push(w.clone());
-    }
-    out
-}
-
-/// A file type mentioned explicitly ("my resume pdf") becomes a filter rather
-/// than just another search token.
-fn extension_of(words: &[String]) -> Option<String> {
-    const KNOWN: &[&str] = &[
-        "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "txt", "md", "csv", "png", "jpg",
-        "jpeg", "zip", "mp3", "mp4",
-    ];
-    words
-        .iter()
-        .find(|w| KNOWN.contains(&w.as_str()))
-        .map(|w| w.to_string())
-}
-
-/// A destination the user named that this system cannot deliver to.
-fn named_other_destination(words: &[String]) -> Option<String> {
-    let to_at = words.iter().position(|w| w == "to" || w == "into")?;
-    words[to_at..]
-        .iter()
-        .find(|w| OTHER_DESTINATIONS.contains(&w.as_str()))
-        .map(|w| format!("your {w}"))
-}
+// The parsing that used to live here -- words_of, intent_of, subject_of,
+// extension_of, named_other_destination -- has moved to `command.rs` and been
+// rebuilt. It was subtractive: strip the words it knew, keep the rest as the
+// query. On clean input that reads fine, and on a real transcript it turned
+// "I don't know, fetch my files. Yeah." into the query `don t know files yeah`.
+// The replacement anchors on the command verb instead, so preamble and trailing
+// acknowledgements are excluded by position rather than by being listed.
 
 /// The mock never issues these, but the type must stay reachable so a future
 /// provider swap does not need a new variant.

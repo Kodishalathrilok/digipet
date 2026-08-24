@@ -22,6 +22,9 @@
 //! action -- delivering the wrong allowlisted file to the desktop -- which is
 //! also the failure mode of a plain misunderstanding.
 
+pub mod command;
+#[cfg(test)]
+mod corpus;
 pub mod engine;
 pub mod errors;
 pub mod mock;
