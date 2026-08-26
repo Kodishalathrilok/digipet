@@ -1,0 +1,100 @@
+{
+  "_comment": [
+    "The benchmark index. Every name is synthetic -- no real personal document",
+    "appears here. age_days feeds the recency term in files/search.rs so ranking",
+    "is exercised rather than reduced to string matching.",
+    "",
+    "The point of this corpus is the near-misses. Resume / Resume_2025 /",
+    "Resume_2026 / CV differ only by a suffix a speech recogniser routinely",
+    "drops. Report appears in six unrelated clusters. Without those collisions a",
+    "retrieval benchmark measures nothing but exact-match lookup."
+  ],
+  "files": [
+    { "name": "Resume.pdf", "age_days": 40 },
+    { "name": "Resume_2025.pdf", "age_days": 200 },
+    { "name": "Resume_2026.pdf", "age_days": 12 },
+    { "name": "Resume_Draft.docx", "age_days": 95 },
+    { "name": "CV.pdf", "age_days": 60 },
+    { "name": "CV_Academic.pdf", "age_days": 150 },
+
+    { "name": "Portfolio.pdf", "age_days": 30 },
+    { "name": "Portfolio_Final.pdf", "age_days": 8 },
+    { "name": "Portfolio_Web.pdf", "age_days": 55 },
+    { "name": "Portfolio_Print.pdf", "age_days": 120 },
+
+    { "name": "DigiPet_Report.pdf", "age_days": 25 },
+    { "name": "DigiPet_Report_Final.pdf", "age_days": 6 },
+    { "name": "DigiPet_Report_Final2.pdf", "age_days": 3 },
+    { "name": "DigiPet_Notes.md", "age_days": 18 },
+    { "name": "DigiPet_Presentation.pptx", "age_days": 21 },
+    { "name": "DigiPet_Voice_Test.txt", "age_days": 1 },
+
+    { "name": "Project_Report.pdf", "age_days": 45 },
+    { "name": "Project_Report_Final.pdf", "age_days": 15 },
+    { "name": "Project_Report_v2.pdf", "age_days": 33 },
+    { "name": "Project_Presentation_Final.pptx", "age_days": 22 },
+    { "name": "Project_Plan.docx", "age_days": 70 },
+    { "name": "Project_Budget.xlsx", "age_days": 64 },
+
+    { "name": "Internship_Report.pdf", "age_days": 300 },
+    { "name": "Internship_Offer.pdf", "age_days": 320 },
+
+    { "name": "Q1_Forecast.xlsx", "age_days": 280 },
+    { "name": "Q2_Forecast.xlsx", "age_days": 190 },
+    { "name": "Q3_Forecast.xlsx", "age_days": 100 },
+    { "name": "Q4_Forecast.xlsx", "age_days": 20 },
+
+    { "name": "Invoice.pdf", "age_days": 50 },
+    { "name": "Invoice_March.pdf", "age_days": 160 },
+    { "name": "Invoice_April.pdf", "age_days": 130 },
+
+    { "name": "Notes.txt", "age_days": 5 },
+    { "name": "Meeting_Notes.txt", "age_days": 11 },
+    { "name": "Python_Notes.md", "age_days": 26 },
+    { "name": "Rust_Notes.md", "age_days": 38 },
+    { "name": "Machine_Learning_Notes.md", "age_days": 47 },
+
+    { "name": "Random_Document.docx", "age_days": 210 },
+    { "name": "Vacation.jpg", "age_days": 240 },
+    { "name": "Vacation_Itinerary.pdf", "age_days": 235 },
+    { "name": "Family_Photo.png", "age_days": 400 },
+    { "name": "Screenshot_2026_01.png", "age_days": 9 },
+
+    { "name": "Budget_2024.xlsx", "age_days": 350 },
+    { "name": "Budget_2025.xlsx", "age_days": 175 },
+    { "name": "Expenses.csv", "age_days": 88 },
+    { "name": "Timesheet.csv", "age_days": 42 },
+
+    { "name": "Contract_Signed.pdf", "age_days": 260 },
+    { "name": "Lease_Agreement.pdf", "age_days": 500 },
+    { "name": "Insurance_Policy.pdf", "age_days": 380 },
+    { "name": "Warranty.pdf", "age_days": 290 },
+
+    { "name": "Recipe_Book.pdf", "age_days": 310 },
+    { "name": "Shopping_List.txt", "age_days": 2 },
+    { "name": "Reading_List.md", "age_days": 66 },
+    { "name": "Book_Review.docx", "age_days": 140 },
+
+    { "name": "Thesis_Draft.docx", "age_days": 110 },
+    { "name": "Thesis_Final.pdf", "age_days": 75 },
+    { "name": "Bibliography.txt", "age_days": 115 },
+    { "name": "Research_Summary.pdf", "age_days": 90 },
+
+    { "name": "Conference_Talk.pptx", "age_days": 58 },
+    { "name": "Workshop_Slides.pptx", "age_days": 82 },
+    { "name": "Training_Deck.pptx", "age_days": 145 },
+
+    { "name": "Backup_Log.txt", "age_days": 4 },
+    { "name": "Error_Log.txt", "age_days": 7 },
+    { "name": "Changelog.md", "age_days": 13 },
+    { "name": "Readme.md", "age_days": 16 },
+    { "name": "License.txt", "age_days": 420 },
+
+    { "name": "Song_Draft.mp3", "age_days": 200 },
+    { "name": "Podcast_Episode.mp3", "age_days": 35 },
+    { "name": "Demo_Video.mp4", "age_days": 28 },
+
+    { "name": "Certificate.pdf", "age_days": 270 },
+    { "name": "Transcript_University.pdf", "age_days": 330 }
+  ]
+}

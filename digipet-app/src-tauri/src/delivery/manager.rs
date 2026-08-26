@@ -36,6 +36,20 @@ pub struct DeliveryManager {
     roots: Arc<Mutex<Vec<Root>>>,
     /// At most one delivery runs at a time -- there is one cat.
     active: Mutex<Option<String>>,
+    /// Where DESKTOP resolves to, for tests only.
+    ///
+    /// The benchmark drives this machine to completion a hundred times, and
+    /// every completion copies a real file. Without a seam that means a
+    /// hundred files on the developer's actual Desktop, so the alternative to
+    /// this field is a benchmark that stops short of the copy and never proves
+    /// the thing it exists to prove.
+    ///
+    /// It replaces a *lookup*, not a check. The resolved directory still goes
+    /// through `deliver_copy` and `safepath::validate(Policy::WriteInto)`
+    /// against the allowlisted roots, so a benchmark cannot write anywhere the
+    /// product could not. Compiled out of every shipped binary.
+    #[cfg(test)]
+    destination_override: Mutex<Option<PathBuf>>,
 }
 
 impl DeliveryManager {
@@ -49,7 +63,18 @@ impl DeliveryManager {
             overlay,
             roots,
             active: Mutex::new(None),
+            #[cfg(test)]
+            destination_override: Mutex::new(None),
         })
+    }
+
+    /// Point DESKTOP at a directory of the caller's choosing. Tests only.
+    ///
+    /// The directory must still be an allowlisted root, or the copy is refused
+    /// exactly as it would be in production.
+    #[cfg(test)]
+    pub fn set_destination_override(&self, dir: PathBuf) {
+        *self.destination_override.lock().unwrap() = Some(dir);
     }
 
     // ------------------------------------------------------------ geometry
@@ -70,8 +95,16 @@ impl DeliveryManager {
             // Carried through the model, but not yet honoured.
             return Err("only the primary monitor (screen 0) is supported".into());
         }
+        #[cfg(test)]
+        let desktop = match self.destination_override.lock().unwrap().clone() {
+            Some(dir) => dir,
+            None => known_folders::resolve(FolderKind::Desktop)
+                .ok_or("cannot resolve the Desktop folder")?,
+        };
+        #[cfg(not(test))]
         let desktop = known_folders::resolve(FolderKind::Desktop)
             .ok_or("cannot resolve the Desktop folder")?;
+
         let work = self.overlay.work_area().map_err(|e| e.to_string())?;
 
         let drop_x = match dest {

@@ -59,7 +59,17 @@ const FETCH_VERBS: &[&str] = &[
 ];
 
 /// Verbs that mean "just tell me where it is".
-const FIND_VERBS: &[&str] = &["find", "search", "locate", "where", "show", "list"];
+///
+/// `list` is deliberately absent, and the benchmark is why. It collides with a
+/// very common noun: "shopping list", "reading list", "price list", "todo
+/// list". Because extraction anchors on the *last* verb, "fetch my shopping
+/// list" anchored on `list`, leaving nothing after it -- so a perfectly
+/// ordinary request produced intent Find and an empty query, and the cat asked
+/// which file the user meant.
+///
+/// As a command verb it was redundant anyway: "find", "search" and "show" all
+/// cover it. The noun is worth far more than the verb.
+const FIND_VERBS: &[&str] = &["find", "search", "locate", "where", "show"];
 
 const CANCEL_VERBS: &[&str] = &["cancel", "stop", "abort", "nevermind"];
 

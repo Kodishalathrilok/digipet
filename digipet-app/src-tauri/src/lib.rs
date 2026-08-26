@@ -13,7 +13,7 @@
 
 mod agent;
 #[cfg(test)]
-mod benchmark;
+mod bench;
 mod delivery;
 mod files;
 mod known_folders;

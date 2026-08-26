@@ -20,3 +20,7 @@ droptest/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Benchmark run output. The datasets are committed; results are not -- they are
+# machine- and run-specific, and a stale one would read as current.
+digipet-app/src-tauri/benchmarks/voice_results_*.json
