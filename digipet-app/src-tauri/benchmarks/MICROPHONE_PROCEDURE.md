@@ -188,3 +188,69 @@ So the wrong-delivery rate is **0% on typed input and 1 in 32 on live voice**,
 and the second number is a property of speech recognition rather than of the
 retrieval design. Any claim about wrong deliveries has to say which channel it
 refers to.
+
+---
+
+# Headset run — isolating the microphone
+
+The laptop run and the synthesized run differ by 66 points of retrieval. Two
+explanations fit that gap equally well so far, and they lead to opposite
+decisions:
+
+- the **microphone and room** are the problem, and the software is fine
+- **Whisper** cannot handle this speaker, and better audio will not save it
+
+A headset separates them, because it changes only the first. Same 32 commands,
+same order, same pipeline, same expectations — nothing else moves.
+
+One detail worth carrying in: on synthesized audio `fetch` scores **15/16**.
+So `fetch` is not a word Whisper struggles with in general; it collapses on
+*this* microphone. If the headset restores it, the verb finding was a symptom
+of the channel rather than a property of the vocabulary.
+
+## Run it
+
+Plug in the headset and set it as the default input in
+**Settings → System → Sound → Input**. Then confirm the level, because a
+headset placed badly can be *worse* than an array:
+
+```bash
+cd digipet-app/src-tauri
+cargo test --lib -- --ignored --nocapture manual_microphone_levels
+```
+
+Must read `GOOD`. Then label the run so it cannot overwrite the laptop
+baseline:
+
+```bash
+$env:DIGIPET_BENCH_LABEL = "microphone_headset"
+cargo test --lib -- --ignored --nocapture bench_voice_microphone
+```
+
+Say each phrase exactly as printed — **including "fetch" where it says
+"fetch"**. Substituting "get" would measure a different thing and destroy the
+comparison. Wait for `speak now` each time.
+
+Afterwards:
+
+```bash
+Remove-Item Env:DIGIPET_BENCH_LABEL
+cargo test --lib -- --ignored --nocapture bench_voice_compare
+```
+
+That prints all three channels side by side, the per-verb rates, and every
+command that reached a file nobody asked for.
+
+## Reading it
+
+| Result | Reading | What follows |
+|---|---|---|
+| Retrieval near 90%, `fetch` recovers | The array and the room were the problem | Software is sound; document the headset, stop tuning voice |
+| Retrieval 50–70% | Better, still not good | Look at audio preprocessing and decoding, with a real baseline to measure against |
+| Retrieval near 30%, `fetch` still fails | The channel was not the cause | First real evidence for evaluating another engine — and only then |
+
+Watch the **wrong file selected** count as separately from retrieval. The
+laptop run had one: "find my bibliography" heard as "Find my video, Crafty",
+which confidently selected the video. Fewer transcription errors should mean
+fewer of those, but the guard cannot catch them by design, so the count is
+worth reading on its own rather than folded into a success rate.

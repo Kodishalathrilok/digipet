@@ -20,6 +20,8 @@
 
 #![cfg(test)]
 
+#[cfg(windows)]
+pub mod compare;
 pub mod fixtures;
 pub mod models;
 pub mod retrieval;

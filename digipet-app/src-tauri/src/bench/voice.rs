@@ -30,7 +30,7 @@ use crate::agent::provider::AgentProvider;
 use crate::agent::router::ToolRouter;
 
 use super::fixtures::{self, BenchIndex};
-use super::{pct, Stage};
+use super::{bar, pct, Stage};
 
 #[derive(Debug, Deserialize)]
 struct Command {
@@ -169,6 +169,15 @@ pub fn transcript_is_correct(intended: &str, heard: &str) -> bool {
     want.iter().all(|w| got.contains(w))
 }
 
+/// What this run should be called, and therefore which file it writes.
+///
+/// Without this a headset run overwrites the laptop-microphone results and the
+/// comparison the run exists to make is destroyed. `DIGIPET_BENCH_LABEL=headset`
+/// writes `voice_results_microphone_headset.json`.
+pub fn run_label() -> String {
+    std::env::var("DIGIPET_BENCH_LABEL").unwrap_or_else(|_| "microphone".into())
+}
+
 fn load_commands() -> Vec<Command> {
     let doc: CommandsDoc =
         serde_json::from_str(include_str!("../../benchmarks/voice_commands.json"))
@@ -208,6 +217,71 @@ fn report(title: &str, note: &str, results: &[VoiceResult]) {
         total - retrieved,
         pct(total - retrieved, total)
     );
+
+    // The safety number, and it is not the same as "failed". A command that
+    // asks, or finds nothing, is safe. A command that confidently returns
+    // someone else's file is not.
+    let wrong: Vec<&VoiceResult> = results
+        .iter()
+        .filter(|r| {
+            r.selected_file.is_some()
+                && r.selected_file.as_deref() != Some(r.expected_file.as_str())
+        })
+        .collect();
+    eprintln!(
+        "  Wrong file selected       {:>3}   {}   <-- the safety number",
+        wrong.len(),
+        pct(wrong.len(), total)
+    );
+
+    // Success by the verb spoken. On the laptop array this was the whole
+    // finding: `fetch` retrieved 1 of 16 while `get` retrieved 9 of 13, so the
+    // product was built around the one word the recogniser could not hear.
+    // Computed here rather than in a script afterwards, so every channel
+    // reports it the same way.
+    eprintln!("\n-- by spoken verb {}", "-".repeat(55));
+    let mut verbs: Vec<&str> = results
+        .iter()
+        .filter_map(|r| r.intended_text.split_whitespace().next())
+        .collect();
+    verbs.sort();
+    verbs.dedup();
+    for verb in verbs {
+        let of_verb: Vec<&VoiceResult> = results
+            .iter()
+            .filter(|r| {
+                r.intended_text
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(verb))
+            })
+            .collect();
+        let ok = of_verb
+            .iter()
+            .filter(|r| r.selected_file.as_deref() == Some(r.expected_file.as_str()))
+            .count();
+        eprintln!(
+            "  {:<10} {:>3}/{:<3} {}  [{}]",
+            verb,
+            ok,
+            of_verb.len(),
+            pct(ok, of_verb.len()),
+            bar(ok, of_verb.len(), 20)
+        );
+    }
+
+    if !wrong.is_empty() {
+        eprintln!("\n-- reached a file nobody asked for {}", "-".repeat(39));
+        for w in &wrong {
+            eprintln!(
+                "  said  {:?}\n  heard {:?}\n  chose {}  (wanted {})",
+                w.intended_text,
+                w.whisper_transcript,
+                w.selected_file.clone().unwrap_or_default(),
+                w.expected_file
+            );
+        }
+    }
 
     eprintln!("\n-- failure stages {}", "-".repeat(55));
     let mut any = false;
@@ -397,6 +471,10 @@ fn bench_voice_microphone() {
     eprintln!("\n{}", "=".repeat(74));
     eprintln!("LIVE MICROPHONE BENCHMARK");
     eprintln!("{}", "=".repeat(74));
+    eprintln!(
+        "Channel label: {}   (set DIGIPET_BENCH_LABEL to change)",
+        run_label()
+    );
     eprintln!("Each command is shown, then a {seconds}s window opens. Wait for");
     eprintln!("\"speak now\" before talking -- the microphone takes ~0.5s to open.\n");
 
