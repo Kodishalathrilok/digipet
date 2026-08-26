@@ -550,13 +550,19 @@ fn bench_voice_microphone() {
     }
     stt.unload();
 
+    // The label decides the filename, so a headset run cannot overwrite the
+    // laptop baseline it exists to be compared against. The first headset run
+    // did exactly that -- the label printed in the header while the results
+    // still went to the default file -- and was only recoverable because the
+    // previous run had been copied aside by hand beforehand.
+    let label = run_label();
     report(
-        "LIVE MICROPHONE",
+        &format!("LIVE MICROPHONE — {}", label.to_uppercase()),
         "The channel that actually ships. Compare against the TTS run: the gap\n\
          between them is what the microphone and the room cost.",
         &results,
     );
-    write_log("voice_results_microphone.json", &results);
+    write_log(&format!("voice_results_{label}.json"), &results);
     index.cleanup();
 }
 

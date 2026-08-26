@@ -930,3 +930,108 @@ fn margin_analysis() {
     eprintln!("\n{}\n", "=".repeat(74));
     index.cleanup();
 }
+
+/// A lone weak match is delivered with full confidence.
+///
+/// Found by the headset run, not designed for. "get the insurance policy" was
+/// heard as "Get team students and we'll see", which is noise -- and it
+/// confidently delivered `Portfolio_Web.pdf`. The token "we" prefix-matches
+/// "web", giving one candidate out of five tokens, and a single candidate is
+/// never ambiguous, so nothing stopped it.
+///
+/// The ambiguity guard compares the top two scores. It has nothing to say
+/// about a top score that is simply *bad*, and a garbage transcript usually
+/// produces exactly one bad match rather than two competing ones.
+#[test]
+fn a_lone_weak_match_is_still_delivered_confidently() {
+    let index = fixtures::build("bench-weak-match");
+    let router = ToolRouter::new(index.db.clone(), index.delivery.clone());
+
+    // Verbatim from the headset run.
+    let obs = observe(&index, &router, "Get team students and we'll see.");
+
+    eprintln!("\ntranscript : \"Get team students and we'll see.\"");
+    eprintln!("query      : {:?}", obs.query);
+    eprintln!("candidates : {:?}", obs.candidates);
+    eprintln!("ambiguous  : {}", obs.ambiguous);
+    eprintln!("delivered  : {:?}", obs.delivered);
+
+    // The score behind it, to show how weak "weak" is.
+    let parsed = crate::agent::command::parse("Get team students and we'll see.");
+    let db = index.db.lock().unwrap();
+    if let Ok(res) = crate::files::search::search_files(
+        &db.conn,
+        &crate::files::search::SearchQuery {
+            query: parsed.query.clone(),
+            is_directory: Some(false),
+            limit: Some(3),
+            ..Default::default()
+        },
+    ) {
+        for h in &res.results {
+            eprintln!(
+                "  {:<28} {:.3}  {:?}",
+                h.meta.name, h.score, h.match_reasons
+            );
+        }
+    }
+    drop(db);
+    index.cleanup();
+
+    // Where could a confidence floor sit without breaking what works? Same
+    // discipline as the ambiguity threshold: measure the distribution first,
+    // then pick a number that lies in a gap rather than through a cluster.
+    let doc: CasesDoc =
+        serde_json::from_str(include_str!("../../benchmarks/retrieval_cases.json")).unwrap();
+    let idx2 = fixtures::build("bench-floor");
+    let router2 = ToolRouter::new(idx2.db.clone(), idx2.delivery.clone());
+    let mut delivered_scores: Vec<f64> = Vec::new();
+    for case in &doc.cases {
+        let o = observe(&idx2, &router2, &case.request);
+        if o.delivered.is_none() {
+            continue;
+        }
+        let parsed = crate::agent::command::parse(&case.request);
+        let db = idx2.db.lock().unwrap();
+        if let Ok(res) = crate::files::search::search_files(
+            &db.conn,
+            &crate::files::search::SearchQuery {
+                query: parsed.query.clone(),
+                extension: parsed.extension.clone(),
+                is_directory: Some(false),
+                limit: Some(1),
+                ..Default::default()
+            },
+        ) {
+            if let Some(h) = res.results.first() {
+                delivered_scores.push(h.score);
+            }
+        }
+    }
+    delivered_scores.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    if !delivered_scores.is_empty() {
+        eprintln!(
+            "
+top score of every case the benchmark delivers correctly:"
+        );
+        eprintln!(
+            "  n {}   min {:.3}   median {:.3}   max {:.3}",
+            delivered_scores.len(),
+            delivered_scores[0],
+            delivered_scores[delivered_scores.len() / 2],
+            delivered_scores[delivered_scores.len() - 1]
+        );
+        eprintln!("  the misheard command above scored 0.430");
+        let would_break = delivered_scores.iter().filter(|s| **s < 0.5).count();
+        eprintln!("  a floor at 0.50 would block {would_break} of them");
+    }
+    idx2.cleanup();
+
+    // Documenting the defect, not asserting the fix. This test exists so the
+    // behaviour is visible and so a future guard has something to flip.
+    assert!(
+        obs.delivered.is_some(),
+        "recorded behaviour: a lone weak match is delivered. If this now fails, \
+         a confidence floor was added and this test should assert the new behaviour."
+    );
+}

@@ -254,3 +254,67 @@ laptop run had one: "find my bibliography" heard as "Find my video, Crafty",
 which confidently selected the video. Fewer transcription errors should mean
 fewer of those, but the guard cannot catch them by design, so the count is
 worth reading on its own rather than folded into a success rate.
+
+---
+
+# Headset run — result
+
+The headset did not fix it.
+
+```
+                     Synthetic     Laptop mic      Headset
+exact transcript      93.8%          21.9%          28.1%
+correct retrieval     96.9%          31.2%          31.2%
+wrong file            0/32           1/32           2/32
+
+fetch                 15/16 93.8%    1/16  6.2%     1/16  6.2%
+get                   13/13  100%    9/13 69.2%     7/13 53.8%
+find                   3/3   100%    0/3   0.0%     2/3  66.7%
+```
+
+Retrieval is **identical** on the two microphones, to the command. Transcript
+quality rose slightly, 21.9% to 28.1%, and none of it reached the files.
+
+`fetch` is the clearest signal in the whole exercise: **1 of 16 on both
+microphones, 15 of 16 on synthesized speech.** A better microphone changed it
+not at all. Consistently heard as *"That's"*, *"Catch"*, *"Thanks"*, *"such"*,
+*"fix"*.
+
+The variable that survived isolation is therefore **the speaker**, not the
+microphone and not the room. Two different capture chains, same result; one
+synthetic voice, a completely different result.
+
+## The second wrong delivery is a different defect
+
+The laptop run's wrong delivery repeated exactly, and a new one appeared that
+is worse:
+
+```
+said   "get the insurance policy"
+heard  "Get team students and we'll see."
+chose  Portfolio_Web.pdf        (wanted Insurance_Policy.pdf)
+```
+
+The transcript is noise. It still delivered, confidently, because the token
+`we` prefix-matches `web`:
+
+```
+Portfolio_Web.pdf   0.430   ["partial_token_match_1_of_5", "recent"]
+candidates: 1     ambiguous: false     -> delivered
+```
+
+**The ambiguity guard compares the top two scores. It has nothing to say about
+a top score that is simply bad**, and a garbage transcript usually produces one
+weak match rather than two competing ones. That is a distinct hole from the
+misheard-but-plausible command in `S10`, and it is the one that can be closed
+in code.
+
+A floor is measurable but tight. Across the 110-case benchmark the weakest
+*correct* delivery scores 0.467, against 0.430 for this one — 0.037 of
+headroom, the same knife-edge that made the tier values fragile. The sturdier
+signal is the match reason rather than the score: one query token in five
+matched anything at all. A **coverage** floor ("deliver only if a real share of
+the query matched") separates 20% from 100% instead of 0.430 from 0.467.
+
+Not implemented here. This run was measurement, and a floor deserves its own
+measured pass over the corpus before it ships.
