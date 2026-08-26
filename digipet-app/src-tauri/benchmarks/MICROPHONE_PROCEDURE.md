@@ -118,3 +118,73 @@ this run. Measure first. Three separate attempts to fix voice by adjusting
 capture and decoding produced no measurable gain; the two changes that did
 help — a parser fix and a scoring fix — were both found by measurement and
 were both downstream of Whisper.
+
+---
+
+# First measured run
+
+32 commands, one speaker, laptop microphone array, input level verified `GOOD`
+at −22 dBFS beforehand.
+
+```
+Exact transcripts        7/32   21.9%      (synthesized: 30/32, 93.8%)
+Correct file retrieved  10/32   31.2%      (synthesized: 31/32, 96.9%)
+Failure stage           SPEECH_RECOGNITION, 22 of 22
+```
+
+## The verb is the problem, not the filename
+
+Splitting the same run by the command verb spoken:
+
+| Verb | Retrieved | Rate |
+|---|---|---|
+| `fetch` | 1/16 | **6.2%** |
+| `get` | 9/13 | **69.2%** |
+| `find` | 0/3 | 0.0% |
+
+`fetch` is not being misheard as another word so much as dissolved into the
+carrier phrase. Across the run it came back as *"thanks"*, *"that's"*,
+*"it's"*, *"such that"*, and once as *"Thanks for watching guys!"*. `get` is a
+harder onset and survives.
+
+This **inverts** the hypothesis carried from earlier debugging. That claim was
+"the verb survives and the object is lost". The measurement says the opposite:
+the verb was lost in 18 of 32 commands, and in five of those the object came
+through perfectly.
+
+```
+said  "fetch my shopping list"    heard "Thanks for my shopping list."
+said  "fetch the demo video"      heard "That's the demo video."
+said  "fetch the recipe book"     heard "That's the recipe book."
+said  "fetch the book review"     heard "Thanks for the book review."
+said  "get the research summary"  heard "at the research summary."
+```
+
+Each of those names its file correctly and fails only because no command verb
+survived. The command layer refuses them, which is correct -- a transcript
+with no verb is not an instruction, and the alternative is the subtractive
+parsing that once turned "that's kind of funny" into a search.
+
+**Practical consequence: prefer `get` over `fetch` when speaking.** It costs
+nothing and is worth roughly eleven times the success rate on this voice.
+
+## The limit of the ambiguity guarantee
+
+One command selected a file that was not the one asked for:
+
+```
+said   "find my bibliography"
+heard  "Find my video, Crafty."
+chose  Demo_Video.mp4        (wanted Bibliography.txt)
+```
+
+Nothing malfunctioned. "Find my video" is an unambiguous request for the
+video, so the search was confident and the ambiguity guard had no reason to
+fire. That guard protects against a search with no clear winner; it cannot
+protect against a *confidently misheard command*, because such a command is
+indistinguishable from a correct one about a different file.
+
+So the wrong-delivery rate is **0% on typed input and 1 in 32 on live voice**,
+and the second number is a property of speech recognition rather than of the
+retrieval design. Any claim about wrong deliveries has to say which channel it
+refers to.

@@ -623,6 +623,10 @@ fn retrieval_benchmark() {
             let shown: Vec<&String> = obs.candidates.iter().take(4).collect();
             eprintln!("       candidates {shown:?}");
             eprintln!("       stage {}", stage.unwrap().as_str());
+            // What the pipeline said about itself: the delivery status, the
+            // question it asked, or the reason it refused. Captured all along
+            // and never printed, which made the compiler right to complain.
+            eprintln!("       detail {}", obs.detail);
 
             // Scores, for diagnosis only -- this query does not feed any
             // decision, it just shows why ranking landed where it did. A
