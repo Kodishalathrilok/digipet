@@ -786,3 +786,143 @@ fn ambiguity_benchmark() {
         "an ambiguous request delivered the wrong file"
     );
 }
+
+/// Margin distribution, so the ambiguity threshold can be argued about with
+/// numbers instead of intuition.
+///
+/// Buckets every case by the *kind* of top match, then reports the spread of
+/// top-two margins in each. The question this answers: is 0.15 sitting in a
+/// gap between the categories, or is it cutting through one of them?
+#[test]
+fn margin_analysis() {
+    let doc: CasesDoc =
+        serde_json::from_str(include_str!("../../benchmarks/retrieval_cases.json")).unwrap();
+    let index = fixtures::build("bench-margins");
+
+    #[derive(Default)]
+    struct Bucket {
+        margins: Vec<f64>,
+    }
+    impl Bucket {
+        fn stats(&mut self) -> (f64, f64, f64) {
+            self.margins
+                .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let n = self.margins.len();
+            (self.margins[0], self.margins[n / 2], self.margins[n - 1])
+        }
+    }
+
+    let mut exact = Bucket::default();
+    let mut normalized = Bucket::default();
+    let mut prefix = Bucket::default();
+    let mut coverage = Bucket::default();
+
+    for case in &doc.cases {
+        let parsed = crate::agent::command::parse(&case.request);
+        if parsed.query.is_empty() {
+            continue;
+        }
+        let db = index.db.lock().unwrap();
+        let Ok(res) = crate::files::search::search_files(
+            &db.conn,
+            &crate::files::search::SearchQuery {
+                query: parsed.query.clone(),
+                extension: parsed.extension.clone(),
+                is_directory: Some(false),
+                limit: Some(5),
+                ..Default::default()
+            },
+        ) else {
+            continue;
+        };
+        if res.results.len() < 2 {
+            continue;
+        }
+        let margin = res.results[0].score - res.results[1].score;
+        let reasons = &res.results[0].match_reasons;
+        let bucket = if reasons.iter().any(|r| r == "exact_name_match") {
+            &mut exact
+        } else if reasons.iter().any(|r| r == "exact_normalized_match") {
+            &mut normalized
+        } else if reasons.iter().any(|r| r == "prefix_match") {
+            &mut prefix
+        } else {
+            &mut coverage
+        };
+        bucket.margins.push(margin);
+    }
+
+    eprintln!("\n{}", "=".repeat(74));
+    eprintln!("MARGIN DISTRIBUTION BY MATCH TIER");
+    eprintln!("{}", "=".repeat(74));
+    eprintln!(
+        "Top-two score gap, grouped by what the winning candidate matched on.\n\
+         The threshold is {:.2}: a gap below it becomes a question.\n",
+        crate::files::search::AMBIGUITY_MARGIN
+    );
+    eprintln!(
+        "  {:<22} {:>4}  {:>8} {:>8} {:>8}   {}",
+        "tier", "n", "min", "median", "max", "below threshold"
+    );
+
+    for (label, bucket) in [
+        ("exact name", &mut exact),
+        ("exact normalised", &mut normalized),
+        ("prefix", &mut prefix),
+        ("token coverage", &mut coverage),
+    ] {
+        if bucket.margins.is_empty() {
+            eprintln!("  {label:<22} {:>4}", 0);
+            continue;
+        }
+        let n = bucket.margins.len();
+        let below = bucket
+            .margins
+            .iter()
+            .filter(|m| **m < crate::files::search::AMBIGUITY_MARGIN)
+            .count();
+        let (lo, mid, hi) = bucket.stats();
+        eprintln!(
+            "  {label:<22} {n:>4}  {lo:>8.3} {mid:>8.3} {hi:>8.3}   {below}/{n}  {}",
+            pct(below, n)
+        );
+    }
+
+    // The question a threshold change turns on: how many cases sit in a band
+    // that a lower threshold would convert from a question into a delivery? A
+    // margin near zero is a genuine tie, and no threshold reaches it.
+    let mut all: Vec<f64> = Vec::new();
+    all.extend(&exact.margins);
+    all.extend(&normalized.margins);
+    all.extend(&prefix.margins);
+    all.extend(&coverage.margins);
+    let below: Vec<f64> = all
+        .iter()
+        .copied()
+        .filter(|m| *m < crate::files::search::AMBIGUITY_MARGIN)
+        .collect();
+
+    eprintln!(
+        "\n-- what a lower threshold would actually convert {}",
+        "-".repeat(24)
+    );
+    eprintln!(
+        "  cases currently asked (margin below threshold): {}",
+        below.len()
+    );
+    for (lo, hi) in [(0.00, 0.01), (0.01, 0.05), (0.05, 0.10), (0.10, 0.15)] {
+        let n = below.iter().filter(|m| **m >= lo && **m < hi).count();
+        eprintln!(
+            "    margin {lo:.2}..{hi:.2}   {n:>3}   {}",
+            bar(n, below.len().max(1), 24)
+        );
+    }
+    eprintln!(
+        "  a threshold of 0.10 would convert {} of them; 0.05 would convert {}",
+        below.iter().filter(|m| **m >= 0.10).count(),
+        below.iter().filter(|m| **m >= 0.05).count()
+    );
+
+    eprintln!("\n{}\n", "=".repeat(74));
+    index.cleanup();
+}

@@ -359,3 +359,73 @@ fn transcripts_retrieve_the_right_file() {
         total - hits
     );
 }
+
+/// Command verbs that are also ordinary nouns.
+///
+/// `list` was one, and it broke "fetch my shopping list" completely: extraction
+/// anchors on the last verb, so it anchored on `list`, found nothing after it,
+/// and produced an empty query. A whole class of words has this shape, and the
+/// benchmark only caught it because a fixture happened to be named that way.
+///
+/// The rule these encode: a verb-like word appearing *after* a real command
+/// verb is part of the subject, because a command has one verb and the rest is
+/// what it acts on.
+#[test]
+fn verbs_that_are_also_nouns_stay_in_the_subject() {
+    let cases = [
+        ("fetch my shopping list", Intent::Fetch, "shopping list"),
+        ("find my contact list", Intent::Find, "contact list"),
+        ("get my watch list", Intent::Fetch, "watch list"),
+        ("find my task list", Intent::Find, "task list"),
+        ("fetch the reading list", Intent::Fetch, "reading list"),
+        ("fetch the price list", Intent::Fetch, "price list"),
+        ("get my slide show", Intent::Fetch, "slide show"),
+        (
+            "fetch the open house document",
+            Intent::Fetch,
+            "open house document",
+        ),
+        ("find the search results", Intent::Find, "search results"),
+        ("get the show notes", Intent::Fetch, "show notes"),
+    ];
+    let mut misses = Vec::new();
+    for (request, intent, query) in cases {
+        let parsed = command::parse(request);
+        if parsed.intent != intent || parsed.query != query {
+            misses.push(format!(
+                "{request:?} -> intent {:?} query {:?}  (want {intent:?} / {query:?})",
+                parsed.intent, parsed.query
+            ));
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "verb/noun collisions:\n  {}",
+        misses.join("\n  ")
+    );
+}
+
+/// The subject must never come out empty when the speaker plainly named one.
+///
+/// This is the shape of the `shopping list` failure, stated as a property
+/// rather than as a list of phrasings: whatever the wording, a request with a
+/// command verb and a noun after it has to yield a query.
+#[test]
+fn a_named_subject_never_parses_to_nothing() {
+    for request in [
+        "fetch my shopping list",
+        "find my contact list",
+        "get my watch list",
+        "show my slide show",
+        "open the open house document",
+        "fetch the list of prices",
+        "find the show",
+        "get the search",
+    ] {
+        let parsed = command::parse(request);
+        assert!(
+            !parsed.query.is_empty(),
+            "{request:?} produced an empty query -- the subject was swallowed"
+        );
+    }
+}

@@ -171,10 +171,13 @@ fn date_filters_bracket_results() {
 
 #[test]
 fn recency_lifts_the_score_of_partial_matches() {
-    // Deliberately not exact matches: an exact filename match saturates at 1.0
-    // and leaves recency no headroom, which is the intended behaviour -- an
-    // exact match is an exact match. There, ordering still comes out right via
-    // the modified_at tiebreak rather than the score.
+    // Deliberately not exact matches, though no longer for the reason first
+    // written here. The original note claimed an exact match "saturates at 1.0
+    // and leaves recency no headroom, which is the intended behaviour". It was
+    // not intended behaviour, it was the clamp, and it cost "fetch Resume.pdf"
+    // its ranking margin. Exact matches now keep their bonuses; this test
+    // stays on partial matches because that is where recency is meant to do
+    // the deciding.
     let now = now_secs();
     let db = db_with(&[
         ("meeting_notes_alpha.txt", Some("txt"), now - 150 * DAY),
@@ -621,5 +624,160 @@ fn a_full_index_then_watch_keeps_search_current() {
             .len(),
         1,
         "the new file must be searchable with no rescan"
+    );
+}
+
+// ------------------------------------------------- exact-match confidence
+//
+// A benchmark found that an exact filename match could be scored level with a
+// merely-similar one, because bonuses outweighed the tier gap and the clamp
+// then flattened what was left. These pin the fix: whatever the bonuses do,
+// an exact match stays clear of the ambiguity margin.
+
+/// The case that started it: "fetch Resume.pdf" scored Resume.pdf at 1.000 and
+/// Resume_2026.pdf at 0.993, a margin of 0.007.
+#[test]
+fn an_exact_filename_dominates_a_near_filename() {
+    let now = now_secs();
+    let db = db_with(&[
+        // The exact match is the *older* file, which is the hard direction:
+        // recency is pulling the other way.
+        ("Resume.pdf", Some("pdf"), now - 40 * DAY),
+        ("Resume_2026.pdf", Some("pdf"), now - 2 * DAY),
+    ]);
+    let d = db.lock().unwrap();
+    let res = search_files(
+        &d.conn,
+        &SearchQuery {
+            query: "resume".into(),
+            extension: Some("pdf".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let gap = res.results[0].score - res.results[1].score;
+    assert_eq!(res.results[0].meta.name, "Resume.pdf");
+    assert!(
+        gap >= AMBIGUITY_MARGIN,
+        "exact match must clear the margin, gap was {gap}"
+    );
+    assert!(!res.ambiguous, "an exact filename match must not ask");
+}
+
+#[test]
+fn an_exact_basename_wins_across_extensions() {
+    let now = now_secs();
+    let db = db_with(&[
+        ("report.md", Some("md"), now - 90 * DAY),
+        ("report_draft.pdf", Some("pdf"), now),
+    ]);
+    let d = db.lock().unwrap();
+    // No extension filter: the basename alone has to carry it.
+    let res = search_files(&d.conn, &q("report")).unwrap();
+    assert_eq!(res.results[0].meta.name, "report.md");
+    assert!(
+        !res.ambiguous,
+        "an exact basename should not be confused with a longer name"
+    );
+}
+
+#[test]
+fn an_exact_filename_survives_a_crowd_of_near_duplicates() {
+    let now = now_secs();
+    let db = db_with(&[
+        ("Portfolio.pdf", Some("pdf"), now - 60 * DAY),
+        ("Portfolio_Final.pdf", Some("pdf"), now),
+        ("Portfolio_Web.pdf", Some("pdf"), now - 1 * DAY),
+        ("Portfolio_Print.pdf", Some("pdf"), now - 3 * DAY),
+        ("Portfolio_2024_Archive.pdf", Some("pdf"), now - 5 * DAY),
+    ]);
+    let d = db.lock().unwrap();
+    let res = search_files(&d.conn, &q("portfolio")).unwrap();
+    assert_eq!(res.results[0].meta.name, "Portfolio.pdf");
+    let gap = res.results[0].score - res.results[1].score;
+    assert!(
+        gap >= AMBIGUITY_MARGIN,
+        "one exact match against four near-misses should still be clear, gap {gap}"
+    );
+}
+
+#[test]
+fn an_exact_filename_matches_regardless_of_case() {
+    let now = now_secs();
+    let db = db_with(&[
+        ("MyReport.PDF", Some("pdf"), now - 30 * DAY),
+        ("MyReport_v2.pdf", Some("pdf"), now),
+    ]);
+    let d = db.lock().unwrap();
+    for spoken in ["myreport", "MYREPORT", "MyReport"] {
+        let res = search_files(&d.conn, &q(spoken)).unwrap();
+        assert_eq!(
+            res.results[0].meta.name, "MyReport.PDF",
+            "case {spoken:?} should still find the exact name"
+        );
+        assert!(!res.ambiguous, "case {spoken:?} should not be ambiguous");
+    }
+}
+
+#[test]
+fn an_exact_filename_beats_a_semantically_similar_one() {
+    let now = now_secs();
+    let db = db_with(&[
+        ("Invoice.pdf", Some("pdf"), now - 120 * DAY),
+        // Shares the term and is far fresher, but is not the thing named.
+        ("Invoice_Reminder_Final_Copy.pdf", Some("pdf"), now),
+        ("Unpaid_Invoice_Notice.pdf", Some("pdf"), now),
+    ]);
+    let d = db.lock().unwrap();
+    let res = search_files(&d.conn, &q("invoice")).unwrap();
+    assert_eq!(res.results[0].meta.name, "Invoice.pdf");
+    assert!(!res.ambiguous);
+}
+
+/// The other half of the guarantee. Making exact matches dominant must not
+/// make genuinely close candidates dominant too.
+#[test]
+fn genuinely_similar_names_are_still_ambiguous() {
+    let now = now_secs();
+    // The query is stated per pair rather than derived from a filename. An
+    // earlier version split on the first underscore, which handed "q3" to the
+    // Q3/Q4 pair -- a term that *does* pick one of them, so the test was
+    // demanding a question where an answer was correct.
+    for (a, b, shared) in [
+        ("thesis_draft.docx", "thesis_final.docx", "thesis"),
+        ("q3_forecast.xlsx", "q4_forecast.xlsx", "forecast"),
+        ("budget_2024.xlsx", "budget_2025.xlsx", "budget"),
+        ("report_final.pdf", "report_final_v2.pdf", "report final"),
+    ] {
+        let db = db_with(&[(a, None, now), (b, None, now)]);
+        let d = db.lock().unwrap();
+        let res = search_files(&d.conn, &q(shared)).unwrap();
+        assert!(
+            res.ambiguous,
+            "{shared:?} across ({a:?}, {b:?}) must still ask, not guess"
+        );
+    }
+}
+
+/// The scale changed; the ordering it produces must not have.
+#[test]
+fn bonuses_still_order_candidates_inside_a_tier() {
+    let now = now_secs();
+    let db = db_with(&[
+        ("meeting_notes_old.txt", Some("txt"), now - 150 * DAY),
+        ("meeting_notes_new.txt", Some("txt"), now),
+    ]);
+    let d = db.lock().unwrap();
+    let res = search_files(&d.conn, &q("meeting")).unwrap();
+    assert_eq!(
+        res.results[0].meta.name, "meeting_notes_new.txt",
+        "recency should still break a tie within one tier"
+    );
+    // ...but only just. Two files of the same tier must stay close enough to
+    // be asked about, which is what stops recency deciding on its own.
+    let gap = res.results[0].score - res.results[1].score;
+    assert!(
+        gap < AMBIGUITY_MARGIN,
+        "same-tier candidates must remain ambiguous, gap {gap}"
     );
 }

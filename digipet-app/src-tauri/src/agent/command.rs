@@ -175,14 +175,24 @@ fn classify(word: &str) -> Option<Intent> {
 pub fn parse(transcript: &str) -> Command {
     let words = words_of(transcript);
 
-    // The anchor. Last rather than first: a transcript with a hallucinated
-    // lead-in may contain a spurious early verb ("And I will fetch..."), and
-    // the real command is the one nearest the subject.
+    // The anchor is the FIRST command verb, not the last.
+    //
+    // Last-verb anchoring was chosen to survive a hallucinated lead-in that
+    // might carry a spurious early verb. It cost more than it saved. English
+    // puts the verb before its object, so the last verb-like word in "fetch my
+    // shopping list" or "get my slide show" is a noun -- and anchoring there
+    // ate the subject, leaving an empty query and a request that could never
+    // work. Dropping `list` from the verb list papered over one instance;
+    // `show` had it too, and so would the next word added.
+    //
+    // The lead-in worry did not materialise. Across every transcript observed
+    // from a real microphone the invented preamble contained no command verb,
+    // and the corpus keeps that honest: "And I will fetch my files." and
+    // "I don't know, fetch my files. Yeah." are both in it.
     let anchor = words
         .iter()
         .enumerate()
-        .filter_map(|(i, w)| classify(w).map(|intent| (i, intent)))
-        .next_back();
+        .find_map(|(i, w)| classify(w).map(|intent| (i, intent)));
 
     let (verb_at, intent) = match anchor {
         Some((i, intent)) => (Some(i), intent),
@@ -236,10 +246,14 @@ pub fn parse(transcript: &str) -> Command {
         .position(|w| DESTINATION_LEAD.contains(&w.as_str()))
         .unwrap_or(tail.len());
 
+    // Verb-like words are kept here on purpose. Past the anchor they are
+    // nouns: the "show" in "slide show", the "list" in "shopping list", the
+    // "open" in "open house". Stripping them is what turned a named subject
+    // into an empty query.
     let mut subject: Vec<&str> = tail[..subject_end]
         .iter()
         .map(|w| w.as_str())
-        .filter(|w| !FILLER.contains(w) && !DESKTOP_WORDS.contains(w) && classify(w).is_none())
+        .filter(|w| !FILLER.contains(w) && !DESKTOP_WORDS.contains(w))
         .collect();
 
     // Pleasantries only count as noise at the edges. In the middle they are

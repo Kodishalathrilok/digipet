@@ -51,6 +51,9 @@ pub struct VoiceResult {
     pub intended_text: String,
     pub source: String,
     pub whisper_transcript: String,
+    /// Did every content word of the intended phrase survive? Punctuation and
+    /// capitalisation do not count against it.
+    pub transcript_correct: bool,
     pub normalized_command: String,
     pub expected_file: String,
     pub selected_file: Option<String>,
@@ -148,6 +151,24 @@ fn attribute(
     Some(Stage::Ranking)
 }
 
+/// Did the words survive, ignoring punctuation and case?
+///
+/// Content words only. "Fetch my resume." for "fetch my resume" is a correct
+/// transcript; a benchmark that called it wrong would blame recognition for
+/// a full stop.
+pub fn transcript_is_correct(intended: &str, heard: &str) -> bool {
+    let norm = |s: &str| {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_string())
+            .collect::<Vec<String>>()
+    };
+    let want = norm(intended);
+    let got = norm(heard);
+    want.iter().all(|w| got.contains(w))
+}
+
 fn load_commands() -> Vec<Command> {
     let doc: CommandsDoc =
         serde_json::from_str(include_str!("../../benchmarks/voice_commands.json"))
@@ -158,16 +179,7 @@ fn load_commands() -> Vec<Command> {
 /// Print the report both channels share.
 fn report(title: &str, note: &str, results: &[VoiceResult]) {
     let total = results.len();
-    let exact = results
-        .iter()
-        .filter(|r| {
-            r.whisper_transcript
-                .to_lowercase()
-                .replace(['.', ',', '!', '?'], "")
-                .trim()
-                == r.intended_text.to_lowercase()
-        })
-        .count();
+    let exact = results.iter().filter(|r| r.transcript_correct).count();
     let retrieved = results
         .iter()
         .filter(|r| r.selected_file.as_deref() == Some(r.expected_file.as_str()))
@@ -328,6 +340,7 @@ fn bench_voice_tts() {
             id: cmd.id.clone(),
             intended_text: cmd.text.clone(),
             source: "windows-tts".into(),
+            transcript_correct: transcript_is_correct(&cmd.text, &transcript),
             whisper_transcript: transcript,
             normalized_command: parsed.query,
             expected_file: cmd.expect_file.clone(),
@@ -408,6 +421,7 @@ fn bench_voice_microphone() {
                     intended_text: cmd.text.clone(),
                     source: "microphone".into(),
                     whisper_transcript: String::new(),
+                    transcript_correct: false,
                     normalized_command: String::new(),
                     expected_file: cmd.expect_file.clone(),
                     selected_file: None,
@@ -446,6 +460,7 @@ fn bench_voice_microphone() {
             id: cmd.id.clone(),
             intended_text: cmd.text.clone(),
             source: "microphone".into(),
+            transcript_correct: transcript_is_correct(&cmd.text, &transcript),
             whisper_transcript: transcript,
             normalized_command: parsed.query,
             expected_file: cmd.expect_file.clone(),

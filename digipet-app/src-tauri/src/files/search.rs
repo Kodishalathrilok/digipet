@@ -93,8 +93,32 @@ struct Candidate {
 
 /// Score a candidate against the query. Returns (score, reasons).
 ///
-/// Scores are built from independent signals then clamped, so adding a signal
-/// later cannot silently push everything to 1.0.
+/// The name match picks a tier; the bonuses only order candidates *within* it.
+///
+/// This used to work the other way round, and a benchmark showed what that
+/// cost. Bonuses could total +0.22 against a tier gap of 0.20, and the final
+/// score was clamped to 1.0 -- so an exact filename match earning roughly 1.18
+/// was capped, while a merely-similar name a few days newer reached 0.99. The
+/// two came out 0.007 apart, well inside the ambiguity margin, and "fetch
+/// Resume.pdf" asked which resume was meant.
+///
+/// Two changes fix that together, and neither works alone. Bonuses are scaled
+/// so their total cannot reach the smallest tier gap that matters, which keeps
+/// an exact match strictly above a prefix match however stale it is. And with
+/// bonuses bounded, the clamp is unnecessary -- scores now top out just above
+/// 1.0, which nothing downstream cares about, because nothing treats a score
+/// as a probability. Removing the clamp without bounding the bonuses would
+/// have left a fresh prefix match able to tie a stale exact one.
+///
+/// The tiers, and what separates them:
+///
+/// ```text
+///   exact name or stem     1.00  ┐ 0.16 worst-case gap, so an exact match
+///   exact normalised       0.95  │ always clears the 0.15 margin against
+///   prefix                 0.80  ┘ anything below prefix
+///   token coverage    0.35-0.70
+///   bonus band          +0.040   (extension, recency, project)
+/// ```
 fn score(c: &Candidate, toks: &[String], want_ext: Option<&str>, now: i64) -> (f64, Vec<String>) {
     let mut reasons = Vec::new();
     let name_lc = c.name.to_lowercase();
@@ -144,17 +168,22 @@ fn score(c: &Candidate, toks: &[String], want_ext: Option<&str>, now: i64) -> (f
         return (0.0, reasons);
     }
 
-    // --- extension -----------------------------------------------------
+    // --- bonuses -------------------------------------------------------
+    //
+    // These order candidates inside a tier. Their total is deliberately kept
+    // below the 0.16 worst-case gap between the exact tier and the prefix
+    // tier, so no amount of freshness lets a merely-similar name overtake an
+    // exact one. Their relative weights are unchanged; only the scale is.
     let mut bonus = 0.0;
     if let Some(want) = want_ext {
         if c.extension.as_deref() == Some(want) {
-            bonus += 0.10;
+            bonus += 0.020;
             reasons.push("extension_match".into());
         }
     } else if let Some(ext) = &c.extension {
         // The query naming the extension ("resume pdf") is a weak signal too.
         if toks.iter().any(|t| t == ext) {
-            bonus += 0.05;
+            bonus += 0.010;
             reasons.push("extension_in_query".into());
         }
     }
@@ -163,9 +192,9 @@ fn score(c: &Candidate, toks: &[String], want_ext: Option<&str>, now: i64) -> (f
     if let Some(m) = c.modified_at {
         let age_days = ((now - m).max(0) as f64) / 86_400.0;
         if age_days < RECENCY_WINDOW_DAYS {
-            let r = 0.10 * (1.0 - age_days / RECENCY_WINDOW_DAYS);
+            let r = 0.015 * (1.0 - age_days / RECENCY_WINDOW_DAYS);
             bonus += r;
-            if r > 0.05 {
+            if r > 0.0075 {
                 reasons.push("recent".into());
             }
         }
@@ -173,16 +202,22 @@ fn score(c: &Candidate, toks: &[String], want_ext: Option<&str>, now: i64) -> (f
 
     // --- context -------------------------------------------------------
     if c.project_id.is_some() {
-        bonus += 0.02;
+        bonus += 0.005;
         reasons.push("in_project".into());
     }
-    // A directory is rarely what "fetch my resume" means.
+    // A directory is rarely what "fetch my resume" means. Left at full
+    // strength on purpose: unlike the bonuses, this one *should* be able to
+    // demote a candidate out of its tier.
     if c.is_directory {
         bonus -= 0.08;
         reasons.push("is_directory".into());
     }
 
-    ((base + bonus).clamp(0.0, 1.0), reasons)
+    // No upper clamp. A score above 1.0 means an exact match that also earned
+    // its bonuses, and flattening that away is what caused the defect this
+    // function was rewritten to fix. The lower bound stays: a negative score
+    // would invert the ordering.
+    ((base + bonus).max(0.0), reasons)
 }
 
 pub fn search_files(conn: &Connection, q: &SearchQuery) -> rusqlite::Result<SearchResults> {
