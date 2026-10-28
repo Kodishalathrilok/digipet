@@ -74,20 +74,44 @@ impl ToolRouter {
                     && a.extension.is_none()
                     && a.modified_after.is_none()
                     && a.modified_before.is_none()
+                    && a.when.is_none()
                 {
                     return Err(ToolError::MalformedArguments(
                         "search needs a query or a filter".into(),
                     ));
                 }
+                // The model says *when* in words; the clock lives here. An
+                // unrecognised expression resolves to nothing, which leaves the
+                // action carrying no bound for the constraint guard to find --
+                // a question, rather than an invented window.
+                let resolved = a
+                    .when
+                    .as_deref()
+                    .and_then(|w| super::when::resolve(w, crate::files::models::now_secs()));
+                let (when_after, when_before, prefer_recent) = match resolved {
+                    Some(super::when::Resolved::Window { after, before }) => (after, before, false),
+                    Some(super::when::Resolved::Newest) => (None, None, true),
+                    None => (None, None, false),
+                };
+
                 let res = {
                     let db = self.db.lock().map_err(|_| poisoned())?;
                     search_files(
                         &db.conn,
                         &SearchQuery {
-                            query: a.query.clone(),
+                            // Local concept normalisation, before retrieval and
+                            // never inside it. Ranking, the coverage floor and
+                            // the ambiguity margin all see a query with the
+                            // describing words removed and known synonyms in
+                            // their filename form -- and are otherwise exactly
+                            // as they were measured.
+                            query: crate::files::concept::normalize(&a.query),
                             extension: a.extension.clone(),
-                            modified_after: a.modified_after,
-                            modified_before: a.modified_before,
+                            // An explicit epoch still wins if a model sends
+                            // one, but nothing asks it to any more.
+                            modified_after: a.modified_after.or(when_after),
+                            modified_before: a.modified_before.or(when_before),
+                            prefer_recent,
                             // A directory cannot be delivered, so it must not
                             // be offered as a candidate or create false
                             // ambiguity between it and the file inside it.
@@ -99,6 +123,7 @@ impl ToolRouter {
                 };
                 Ok(ToolResult::Files {
                     ambiguous: res.ambiguous,
+                    inconclusive: res.inconclusive,
                     results: res.results.into_iter().map(|h| h.meta).collect(),
                 })
             }
@@ -190,7 +215,11 @@ fn poisoned() -> ToolError {
 pub fn summarize(result: &Result<ToolResult, ToolError>) -> ToolResultSummary {
     match result {
         Err(e) => ToolResultSummary::Error(e.to_string()),
-        Ok(ToolResult::Files { results, ambiguous }) => {
+        Ok(ToolResult::Files {
+            results,
+            ambiguous,
+            inconclusive,
+        }) => {
             if results.is_empty() {
                 ToolResultSummary::Empty
             } else {
@@ -200,6 +229,7 @@ pub fn summarize(result: &Result<ToolResult, ToolError>) -> ToolResultSummary {
                         .map(|m| (m.file_id.clone(), m.name.clone()))
                         .collect(),
                     ambiguous: *ambiguous,
+                    inconclusive: *inconclusive,
                 }
             }
         }
@@ -220,6 +250,8 @@ pub fn summarize(result: &Result<ToolResult, ToolError>) -> ToolResultSummary {
             Some(m) => ToolResultSummary::Files {
                 candidates: vec![(m.file_id.clone(), m.name.clone())],
                 ambiguous: false,
+                // A metadata lookup by id answers exactly what was asked.
+                inconclusive: false,
             },
         },
         Ok(ToolResult::Delivery {

@@ -138,6 +138,7 @@ fn observe(index: &BenchIndex, router: &ToolRouter, request: &str) -> Observatio
         ToolResultSummary::Files {
             candidates,
             ambiguous,
+            ..
         } => (candidates.clone(), *ambiguous),
         _ => (Vec::new(), false),
     };
@@ -931,7 +932,7 @@ fn margin_analysis() {
     index.cleanup();
 }
 
-/// A lone weak match is delivered with full confidence.
+/// A lone weak match is refused rather than delivered.
 ///
 /// Found by the headset run, not designed for. "get the insurance policy" was
 /// heard as "Get team students and we'll see", which is noise -- and it
@@ -941,9 +942,16 @@ fn margin_analysis() {
 ///
 /// The ambiguity guard compares the top two scores. It has nothing to say
 /// about a top score that is simply *bad*, and a garbage transcript usually
-/// produces exactly one bad match rather than two competing ones.
+/// produces exactly one bad match rather than two competing ones. That gap is
+/// what `MIN_QUERY_COVERAGE` closes: one token of five is 0.2 coverage, well
+/// under the floor, so the request becomes a question instead of a delivery.
+///
+/// This test used to assert the opposite, and was named for it. It stays
+/// pointed at the same transcript because that is the evidence the fix exists
+/// for. The score survey below is kept as well -- it is the measurement that
+/// ruled a score floor out in favour of a coverage floor.
 #[test]
-fn a_lone_weak_match_is_still_delivered_confidently() {
+fn a_lone_weak_match_is_refused_rather_than_delivered() {
     let index = fixtures::build("bench-weak-match");
     let router = ToolRouter::new(index.db.clone(), index.delivery.clone());
 
@@ -1027,11 +1035,9 @@ top score of every case the benchmark delivers correctly:"
     }
     idx2.cleanup();
 
-    // Documenting the defect, not asserting the fix. This test exists so the
-    // behaviour is visible and so a future guard has something to flip.
     assert!(
-        obs.delivered.is_some(),
-        "recorded behaviour: a lone weak match is delivered. If this now fails, \
-         a confidence floor was added and this test should assert the new behaviour."
+        obs.delivered.is_none(),
+        "a transcript matching one token in five must not reach a file; delivered {:?}",
+        obs.delivered
     );
 }

@@ -385,6 +385,16 @@ fn verbs_that_are_also_nouns_stay_in_the_subject() {
             Intent::Fetch,
             "open house document",
         ),
+        // The hard shape: the verb and the noun are the same word. Anchoring on
+        // the *first* verb is what makes these work -- the leading token is the
+        // command, and every later occurrence is subject. Anchoring on the last
+        // verb, as an earlier version did, ate the subject in both.
+        ("show my slide show", Intent::Find, "slide show"),
+        (
+            "open the open house document",
+            Intent::Fetch,
+            "open house document",
+        ),
         ("find the search results", Intent::Find, "search results"),
         ("get the show notes", Intent::Fetch, "show notes"),
     ];

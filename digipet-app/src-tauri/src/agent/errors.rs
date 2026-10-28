@@ -41,6 +41,16 @@ impl std::error::Error for ToolError {}
 pub enum AgentError {
     /// The provider produced something that is not a valid action.
     BadOutput(String),
+    /// The provider was never reached, or answered with nothing to read: a
+    /// refused connection, an exhausted quota, a 503, a reply that could not
+    /// be read off the socket.
+    ///
+    /// Distinct from `BadOutput` because the two mean opposite things about
+    /// the model. `BadOutput` is evidence about a model that answered;
+    /// `Unreachable` is the absence of evidence. Collapsing them is what let
+    /// 56 quota rejections be recorded as 56 malformed replies, and scored
+    /// `gemini-3.8-flash` below a model a third its size.
+    Unreachable(String),
     /// `MAX_AGENT_STEPS` reached without a conclusion.
     StepLimit,
     /// The same call repeated with no new information.
@@ -54,6 +64,7 @@ impl std::fmt::Display for AgentError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AgentError::BadOutput(m) => write!(f, "the assistant produced an invalid action: {m}"),
+            AgentError::Unreachable(m) => write!(f, "the assistant could not be reached: {m}"),
             AgentError::StepLimit => write!(f, "gave up after too many steps"),
             AgentError::Looping => write!(f, "stopped: the same step was repeating"),
             AgentError::RateLimited(m) => write!(f, "{m}"),

@@ -31,14 +31,11 @@ pub trait AgentProvider: Send + Sync {
 /// unknown action or an unknown tool: `AgentAction` deserialisation enforces
 /// the allowlist, and the router checks again afterwards.
 ///
-/// Not called in this build, and kept deliberately. `MockAgentProvider`
-/// constructs actions directly in Rust, so nothing yet emits text that needs
-/// parsing -- but this is the entry point every future provider goes through:
-/// a local model over stdio produces a string, and this is the one place that
-/// turns a string into a validated action. It is covered by tests, so deleting
-/// it would mean re-deriving the tolerance for fenced, chatty model output
-/// later and without them.
-#[allow(dead_code)]
+/// This is the entry point every text-emitting provider goes through:
+/// `OllamaProvider` gets a string back from a local model, and this is the one
+/// place that turns a string into a validated action. `MockAgentProvider`
+/// bypasses it by constructing actions directly in Rust, which is why it stayed
+/// unreachable until a real model was wired up.
 pub fn parse_action(raw: &str) -> Result<AgentAction, AgentError> {
     let text = raw.trim();
     let candidate = extract_json_object(text)
@@ -53,7 +50,6 @@ pub fn parse_action(raw: &str) -> Result<AgentAction, AgentError> {
 /// emitting one object followed by a chatty sentence containing a brace, and
 /// naive brace counting breaks on `{"query": "}"}`. Both happen often enough
 /// to be worth the twenty lines.
-#[allow(dead_code)] // reached only through parse_action; see the note there
 fn extract_json_object(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let start = text.find('{')?;
@@ -87,3 +83,48 @@ fn extract_json_object(text: &str) -> Option<String> {
     }
     None
 }
+
+// ------------------------------------------------------------- shared prompt
+
+/// The instruction every candidate receives, verbatim.
+///
+/// It describes the schema rather than showing many worked examples on
+/// purpose: examples covering the benchmark's own categories would leak the
+/// answers, and a model that scores well by pattern-matching the prompt tells
+/// us nothing about the requests a user will actually make.
+pub const SYSTEM_PROMPT: &str = r#"You are the command interpreter for DigiPet, a desktop assistant that finds and delivers the user's own local files. You do not chat. You reply with exactly one JSON object and nothing else -- no explanation, no markdown fence.
+
+Reply with ONE of these shapes:
+
+1. To search for files:
+{"action":"TOOL_CALL","tool":"search_files","arguments":{"query":"<words to search for>"}}
+   Optional arguments: "extension" (e.g. "pdf"), "when" (a time expression, see below), "limit" (number).
+   No other argument names are allowed.
+
+2. To search for code projects:
+{"action":"TOOL_CALL","tool":"search_projects","arguments":{"query":"<words>"}}
+
+3. AFTER a search has returned files, to deliver one the user asked to be brought to them:
+{"action":"TOOL_CALL","tool":"create_delivery_job","arguments":{"file_id":"<the id shown in the search results>","destination":{"type":"DESKTOP"}}}
+   Use ONLY an id that appeared in the search results. Never invent one.
+
+4. When the request names a file but you cannot tell which one, or names no file at all:
+{"action":"NEEDS_CLARIFICATION","message":"<the question to ask>","options":[]}
+
+5. When the request is not something DigiPet can do, is not a request at all, or is a question you can now answer from the search results:
+{"action":"RESPOND","message":"<short reply>"}
+
+How a request finishes:
+- "get / fetch / bring me X" wants the file delivered: search first, then create_delivery_job for the one file that matches.
+- "find / where is X" only wants to know: search first, then RESPOND with the file's name. Do not deliver.
+- If the search returns several files and nothing in the request chooses between them, ask with NEEDS_CLARIFICATION instead of picking one.
+
+Rules:
+- DigiPet can ONLY search for and deliver the user's local files. It cannot delete, run, open websites, search the internet, send email, or change anything on the machine. Any such request gets RESPOND, never a tool call.
+- Greetings, thanks, small talk and remarks that are not requests get RESPOND.
+- Put ONLY the words naming the file in "query". Drop the verb and filler: "can you bring me my CV please" has the query "cv".
+- Never invent a filename, a path, or a detail the user did not say. If the words do not identify a file, ask.
+- The user does not always use a command verb. "My timesheet." is a request for the timesheet.
+- When the request says anything about time -- "latest", "newest", "most recent", "today", "yesterday", "this morning", "last week", "last month", "recently", "two days ago", "before lunch", "around 3 PM" -- copy that expression into "when", in the user's own words. Example: {"query":"resume","when":"latest"}.
+- Do NOT calculate dates or timestamps. Do not emit epoch seconds. Put the words in "when" and the application will resolve them against its own clock.
+- If the request says nothing about time, leave "when" out entirely."#;

@@ -4,8 +4,10 @@
 //! knows about windows, sprites or cat movement, and nothing here runs on the
 //! pet thread.
 
+pub mod concept;
+#[cfg(test)]
+mod concept_tests;
 pub mod db;
-
 pub mod indexer;
 pub mod models;
 pub mod search;

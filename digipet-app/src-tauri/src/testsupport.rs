@@ -48,6 +48,10 @@ impl Overlay for StubOverlay {
     fn set_state(&self, _s: PetState) -> crate::platform::Result<()> {
         Ok(())
     }
+
+    fn play_clip(&self, _name: &str) -> crate::platform::Result<()> {
+        Ok(())
+    }
     fn position(&self) -> (i32, i32) {
         (0, 0)
     }

@@ -23,6 +23,11 @@ use crate::testsupport::{scratch, StubOverlay};
 struct FileSpec {
     name: String,
     age_days: i64,
+    /// Subdirectory, relative to the source root. Unused by the shipped
+    /// corpus; kept so a fixture can place a file somewhere other than the
+    /// root when a test needs two files to share a display name.
+    #[serde(default)]
+    folder: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,7 +68,15 @@ pub fn build(tag: &str) -> BenchIndex {
     let now = now_secs();
     let mut names = Vec::new();
     for spec in &doc.files {
-        let path = source_dir.join(&spec.name);
+        let dir = match &spec.folder {
+            Some(f) => {
+                let d = source_dir.join(f);
+                std::fs::create_dir_all(&d).unwrap();
+                d
+            }
+            None => source_dir.clone(),
+        };
+        let path = dir.join(&spec.name);
         // Contents are the file's own name, which makes the delivery check
         // meaningful: a copy that lands under the right name but carries the
         // wrong bytes is caught.
@@ -97,6 +110,32 @@ pub fn build(tag: &str) -> BenchIndex {
 }
 
 impl BenchIndex {
+    /// Index a second file with an existing name, in a subfolder.
+    ///
+    /// Deliberately not in `files.json`: a duplicate name there makes six
+    /// perfectly good retrieval cases ambiguous and drops the benchmark's
+    /// delivered count from 68 to 62, which would be measuring this test rather
+    /// than the ranking. Only the clarification tests want this condition, so
+    /// only they ask for it.
+    ///
+    /// The condition itself is not contrived. Once DigiPet has delivered
+    /// anything, the copy and the original share a display name.
+    pub fn add_duplicate(&self, name: &str, folder: &str) {
+        let dir = self.source_dir.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, name.as_bytes()).unwrap();
+        let md = std::fs::metadata(&path).unwrap();
+        let root_id = self
+            .db
+            .lock()
+            .unwrap()
+            .upsert_known_root("custom", &self.source_dir)
+            .unwrap();
+        let record = FileRecord::from_parts(&root_id, &path, &md);
+        self.db.lock().unwrap().upsert_file(&record).unwrap();
+    }
+
     /// Everything currently sitting in the delivery destination.
     pub fn delivered(&self) -> Vec<String> {
         let mut out: Vec<String> = std::fs::read_dir(&self.dest_dir)

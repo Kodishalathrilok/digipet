@@ -172,6 +172,10 @@ pub enum OverlayEvent {
         x: i32,
         y: i32,
     },
+    /// The pet's position changed, for any reason -- dragged, or walking to a
+    /// delivery. Not "the user is dragging": anything that has to stay with the
+    /// cat needs to hear about both, and the pet loop cannot tell them apart by
+    /// the time it applies the move.
     Moved {
         x: i32,
         y: i32,
@@ -183,6 +187,17 @@ pub enum OverlayEvent {
     ReachedTarget {
         x: i32,
     },
+    /// The push-to-talk control went down.
+    ///
+    /// Reported as an overlay event rather than handled in the platform layer
+    /// so that layer never learns what talking is for. A macOS backend emits
+    /// the same pair from its own key monitor, and the app layer does not
+    /// change.
+    TalkPressed,
+    /// The push-to-talk control came back up. Always follows a `TalkPressed`.
+    TalkReleased,
+    /// The user asked to show or hide the request panel.
+    PanelToggled,
 }
 
 pub type EventSink = Box<dyn Fn(OverlayEvent) + Send + Sync + 'static>;
@@ -200,6 +215,17 @@ pub trait Overlay: Send + Sync {
 
     /// Change what the pet is doing. Only `Walking` schedules frames.
     fn set_state(&self, state: PetState) -> Result<()>;
+
+    /// Play a named clip from its first frame.
+    ///
+    /// Whether it loops and how fast it runs come from the art's own manifest,
+    /// not from the caller: the app layer knows the cat is thinking, and the
+    /// artwork knows what thinking looks like and how long it should take.
+    ///
+    /// An unknown name is not an error -- art can be missing or renamed, and a
+    /// companion that refuses to run because it has no yawn is worse than one
+    /// that simply sits there.
+    fn play_clip(&self, name: &str) -> Result<()>;
 
     /// Current top-left of the pet, in screen pixels.
     fn position(&self) -> (i32, i32);

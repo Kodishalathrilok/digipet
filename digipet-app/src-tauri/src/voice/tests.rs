@@ -599,12 +599,29 @@ fn the_voice_subsystem_cannot_invoke_tools_directly() {
         }
     }
 
-    // And the one permitted seam is exactly one call.
-    let boundary = include_str!("mod.rs");
+    // And the permitted seam is exactly two calls, named individually rather
+    // than counted by prefix so a third entry point cannot appear unnoticed.
+    //
+    // `handle_text` hands over a string. `act` hands over a string and the
+    // recogniser's confidence -- a number describing how well the words were
+    // heard, which is metadata about the string rather than a new capability.
+    // Voice still cannot name a tool, a path or a file id.
+    // `\r` stripped first: the needles below span a line break, and a fresh
+    // checkout on Windows has CRLF where the working tree has LF -- so without
+    // this the assertion counts zero and fails on a clean clone while passing
+    // for whoever wrote it. The repo sets core.autocrlf and ships no
+    // .gitattributes, so the source this test reads is whatever git produced.
+    let boundary = include_str!("mod.rs").replace('\r', "");
     assert_eq!(
         boundary.matches("self.agent.handle(").count(),
-        2,
-        "voice should reach the agent through handle() only, from act() and handle_text()"
+        1,
+        "handle() should be reached from handle_text() only"
+    );
+    assert_eq!(
+        boundary.matches("self.agent\n            .handle_utterance(").count()
+            + boundary.matches("self.agent.handle_utterance(").count(),
+        1,
+        "handle_utterance() should be reached from act() only"
     );
 }
 

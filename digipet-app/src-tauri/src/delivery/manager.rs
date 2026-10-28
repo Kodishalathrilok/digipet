@@ -211,6 +211,16 @@ impl DeliveryManager {
             .unwrap_or_default()
     }
 
+    /// Is a delivery in flight?
+    ///
+    /// Exists so the app layer can leave the cat's movement alone while one is
+    /// running. The manager owns the cat's motion for the length of a delivery
+    /// -- it set the move target -- and a status change arriving from somewhere
+    /// else must not park the cat halfway to the portal.
+    pub fn is_active(&self) -> bool {
+        self.active.lock().map(|a| a.is_some()).unwrap_or(false)
+    }
+
     /// Portal down, target cleared, cat back to normal.
     fn finish_up(&self) {
         let _ = self.overlay.set_portal(None);

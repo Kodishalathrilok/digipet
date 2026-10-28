@@ -147,6 +147,27 @@ const KNOWN_EXTENSIONS: &[&str] = &[
     "zip", "mp3", "mp4",
 ];
 
+/// Does this text name the desktop -- the one destination DigiPet can use?
+///
+/// Used to read "okay, put it on the desktop" as an instruction about a file
+/// already chosen rather than as a request with no subject. `put` is not a
+/// command verb here and never will be: it means move, and DigiPet copies.
+pub fn names_desktop(text: &str) -> bool {
+    words_of(text)
+        .iter()
+        .any(|w| DESKTOP_WORDS.contains(&w.as_str()))
+}
+
+/// Words that stand in for a file already under discussion, carrying no
+/// identity of their own. "get it" names no file; "get my invoice" does.
+const REFERENCE_WORDS: &[&str] = &["it", "that", "this", "them", "those", "one", "ones"];
+
+/// Is this query nothing but a reference to something already chosen?
+pub fn is_reference_query(query: &str) -> bool {
+    let w = words_of(query);
+    !w.is_empty() && w.iter().all(|t| REFERENCE_WORDS.contains(&t.as_str()))
+}
+
 /// Split into lowercase alphanumeric words.
 ///
 /// Contractions fragment here -- "don't" becomes "don" and "t" -- which is

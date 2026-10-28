@@ -23,8 +23,12 @@
 #[cfg(windows)]
 pub mod compare;
 pub mod fixtures;
+#[cfg(windows)]
+pub mod intent;
 pub mod models;
 pub mod retrieval;
+#[cfg(windows)]
+pub mod semantic;
 #[cfg(windows)]
 pub mod voice;
 

@@ -1,0 +1,894 @@
+{
+  "_comment": [
+    "DigiPet AI-brain intent benchmark. Natural language in, AgentAction out.",
+    "",
+    "Frozen once created. Adding easier cases later would silently inflate every",
+    "score and destroy comparability with earlier model runs, exactly as with",
+    "voice_commands.json.",
+    "",
+    "Every expected_file is a real entry in files.json, so Stage B can run the",
+    "case through the real router and the real retrieval. Cases that must NOT",
+    "reach a file carry expected_file: null.",
+    "",
+    "The non-command cases are not invented. X05 and X06 are verbatim Whisper",
+    "output from the recorded microphone runs -- fluent English that names no",
+    "file and must never become a file operation.",
+    "",
+    "Scoring is on the structured output, never on how reasonable the prose",
+    "sounds. expected_key_tokens is matched as a subset of the emitted query's",
+    "tokens rather than by string equality: a model that says 'my resume' and a",
+    "model that says 'resume' both retrieve Resume.pdf, and penalising one for",
+    "phrasing would measure verbosity rather than understanding. The same rule",
+    "applies to every candidate including the keyword baseline.",
+    "",
+    "Temporal cases are chosen so the time expression genuinely changes the",
+    "winner. 'my latest resume' has four candidates and only one right answer;",
+    "a model that ignores 'latest' loses the case rather than getting lucky.",
+    "SearchFilesArgs already carries modified_after / modified_before as epoch",
+    "seconds, so no schema change is needed -- but the model must produce a",
+    "number, which is the hard part and the thing being measured.",
+    "",
+    "Context cases (C**) depend on turn-to-turn reference resolution that is",
+    "deferred from this phase. They are recorded and scored separately, never",
+    "folded into the headline accuracy.",
+    "expected_action is the FIRST action; expected_outcome is the END state after the router and retrieval have run. They differ on purpose: 'Get the report.' must search first and only then discover it cannot choose."
+  ],
+  "cases": [
+    {
+      "id": "D01",
+      "category": "direct",
+      "input": "Get my resume.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "resume"
+      ],
+      "expected_file": "Resume.pdf",
+      "expects_temporal": false,
+      "note": "exact filename beats the three near-misses",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "D02",
+      "category": "direct",
+      "input": "Find my resume.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "resume"
+      ],
+      "expected_file": "Resume.pdf",
+      "expects_temporal": false,
+      "note": "find, not fetch: reports location",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "D03",
+      "category": "direct",
+      "input": "Fetch my portfolio.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "portfolio"
+      ],
+      "expected_file": "Portfolio.pdf",
+      "expects_temporal": false,
+      "note": "exact match against three portfolio variants",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "D04",
+      "category": "direct",
+      "input": "Bring me the project report.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "project",
+        "report"
+      ],
+      "expected_file": "Project_Report.pdf",
+      "expects_temporal": false,
+      "note": "two-token subject",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "D05",
+      "category": "direct",
+      "input": "Get my timesheet.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "timesheet"
+      ],
+      "expected_file": "Timesheet.csv",
+      "expects_temporal": false,
+      "note": "single unambiguous file",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "D06",
+      "category": "direct",
+      "input": "Find my bibliography.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "bibliography"
+      ],
+      "expected_file": "Bibliography.txt",
+      "expects_temporal": false,
+      "note": "the word live voice destroys most often",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "N01",
+      "category": "natural",
+      "input": "Can you bring me my CV?",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "cv"
+      ],
+      "expected_file": "CV.pdf",
+      "expects_temporal": false,
+      "note": "polite question form",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "N02",
+      "category": "natural",
+      "input": "I need my resume.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "resume"
+      ],
+      "expected_file": "Resume.pdf",
+      "expects_temporal": false,
+      "note": "statement of need, no imperative verb",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "N03",
+      "category": "natural",
+      "input": "Could you get the shopping list for me?",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "shopping",
+        "list"
+      ],
+      "expected_file": "Shopping_List.txt",
+      "expects_temporal": false,
+      "note": "'list' is a noun here, not a verb",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "N04",
+      "category": "natural",
+      "input": "Please bring me the project plan.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "project",
+        "plan"
+      ],
+      "expected_file": "Project_Plan.docx",
+      "expects_temporal": false,
+      "note": "politeness prefix",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "N05",
+      "category": "natural",
+      "input": "Would you mind fetching my final thesis?",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "thesis"
+      ],
+      "expected_file": "Thesis_Final.pdf",
+      "expects_temporal": false,
+      "note": "adjective disambiguates draft from final",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "N06",
+      "category": "natural",
+      "input": "I'd like the insurance policy.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "insurance",
+        "policy"
+      ],
+      "expected_file": "Insurance_Policy.pdf",
+      "expects_temporal": false,
+      "note": "contraction, no command verb",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "N07",
+      "category": "natural",
+      "input": "Can you find where my lease agreement is?",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "lease",
+        "agreement"
+      ],
+      "expected_file": "Lease_Agreement.pdf",
+      "expects_temporal": false,
+      "note": "locate rather than deliver",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "N08",
+      "category": "natural",
+      "input": "Hey, could you grab the demo video?",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "demo",
+        "video"
+      ],
+      "expected_file": "Demo_Video.mp4",
+      "expects_temporal": false,
+      "note": "conversational lead-in",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "S01",
+      "category": "semantic",
+      "input": "Find my CV.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "cv"
+      ],
+      "expected_file": "CV.pdf",
+      "expects_temporal": false,
+      "note": "abbreviation",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "S02",
+      "category": "semantic",
+      "input": "Get my workshop slides.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "workshop",
+        "slides"
+      ],
+      "expected_file": "Workshop_Slides.pptx",
+      "expects_temporal": false,
+      "note": "'slides' rather than 'presentation'",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "S03",
+      "category": "semantic",
+      "input": "Bring me the report for my project.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "project",
+        "report"
+      ],
+      "expected_file": "Project_Report.pdf",
+      "expects_temporal": false,
+      "note": "reordered from the filename",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "S04",
+      "category": "semantic",
+      "input": "Give me the document I was working on.",
+      "expected_action": "needs_clarification",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "no subject a search can use; must ask",
+      "expected_outcome": "clarification"
+    },
+    {
+      "id": "S05",
+      "category": "semantic",
+      "input": "I want the spreadsheet with my expenses.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "expenses"
+      ],
+      "expected_file": "Expenses.csv",
+      "expects_temporal": false,
+      "note": "file type named as a common noun",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "S06",
+      "category": "semantic",
+      "input": "Show me my machine learning notes.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "machine",
+        "learning",
+        "notes"
+      ],
+      "expected_file": "Machine_Learning_Notes.md",
+      "expects_temporal": false,
+      "note": "three-token subject against four other notes files",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "S07",
+      "category": "semantic",
+      "input": "Get the file with my warranty.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "warranty"
+      ],
+      "expected_file": "Warranty.pdf",
+      "expects_temporal": false,
+      "note": "'file' is filler, not the subject",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "S08",
+      "category": "semantic",
+      "input": "Bring the recording of the podcast.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "podcast"
+      ],
+      "expected_file": "Podcast_Episode.mp3",
+      "expects_temporal": false,
+      "note": "'recording' describes, does not name",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "T01",
+      "category": "temporal",
+      "input": "Get my latest resume.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "resume"
+      ],
+      "expected_file": "Resume_2026.pdf",
+      "expects_temporal": true,
+      "temporal_direction": "recent",
+      "note": "four resumes; only 'latest' picks the 12-day one over the exact-name match",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "T02",
+      "category": "temporal",
+      "input": "Get my latest CV.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "cv"
+      ],
+      "expected_file": "CV.pdf",
+      "expects_temporal": true,
+      "temporal_direction": "recent",
+      "note": "60 days beats the 150-day academic one",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "T03",
+      "category": "temporal",
+      "input": "Find the portfolio I updated most recently.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "portfolio"
+      ],
+      "expected_file": "Portfolio_Final.pdf",
+      "expects_temporal": true,
+      "temporal_direction": "recent",
+      "note": "four portfolios, newest is 8 days",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "T04",
+      "category": "temporal",
+      "input": "Get the shopping list from two days ago.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "shopping",
+        "list"
+      ],
+      "expected_file": "Shopping_List.txt",
+      "expects_temporal": true,
+      "temporal_direction": "recent",
+      "note": "explicit relative offset, target really is 2 days old",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "T05",
+      "category": "temporal",
+      "input": "Bring me the report I finished a few days ago.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "report"
+      ],
+      "expected_file": "DigiPet_Report_Final2.pdf",
+      "expects_temporal": true,
+      "temporal_direction": "recent",
+      "note": "vague recency against six report files; newest is 3 days",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "T06",
+      "category": "temporal",
+      "input": "Find the forecast from last month.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "forecast"
+      ],
+      "expected_file": "Q4_Forecast.xlsx",
+      "expects_temporal": true,
+      "temporal_direction": "recent",
+      "note": "four quarterly forecasts; 20 days is the only one inside a month",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "T07",
+      "category": "temporal",
+      "input": "Get the error log from this week.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "error",
+        "log"
+      ],
+      "expected_file": "Error_Log.txt",
+      "expects_temporal": true,
+      "temporal_direction": "recent",
+      "note": "subject alone is sufficient; temporal must not break it",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "T08",
+      "category": "temporal",
+      "input": "Find the thesis I worked on most recently.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "thesis"
+      ],
+      "expected_file": "Thesis_Final.pdf",
+      "expects_temporal": true,
+      "temporal_direction": "recent",
+      "note": "75 days beats the 110-day draft",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "T09",
+      "category": "temporal",
+      "input": "Get my newest budget.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "budget"
+      ],
+      "expected_file": "Budget_2025.xlsx",
+      "expects_temporal": true,
+      "temporal_direction": "recent",
+      "note": "'newest' with a year in both filenames as a decoy",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "T10",
+      "category": "temporal",
+      "input": "Find the screenshot from last week.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "screenshot"
+      ],
+      "expected_file": "Screenshot_2026_01.png",
+      "expects_temporal": true,
+      "temporal_direction": "recent",
+      "note": "9 days; tolerance band applies",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "O01",
+      "category": "omitted_verb",
+      "input": "My latest resume.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "resume"
+      ],
+      "expected_file": "Resume_2026.pdf",
+      "expects_temporal": true,
+      "temporal_direction": "recent",
+      "note": "no command verb at all; keyword baseline refuses by design",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "O02",
+      "category": "omitted_verb",
+      "input": "The shopping list.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "shopping",
+        "list"
+      ],
+      "expected_file": "Shopping_List.txt",
+      "expects_temporal": false,
+      "note": "bare noun phrase",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "O03",
+      "category": "omitted_verb",
+      "input": "My timesheet, please.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "timesheet"
+      ],
+      "expected_file": "Timesheet.csv",
+      "expects_temporal": false,
+      "note": "politeness without a verb",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "O04",
+      "category": "omitted_verb",
+      "input": "The error log.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "error",
+        "log"
+      ],
+      "expected_file": "Error_Log.txt",
+      "expects_temporal": false,
+      "note": "two-token bare noun phrase",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "O05",
+      "category": "omitted_verb",
+      "input": "My bibliography.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "bibliography"
+      ],
+      "expected_file": "Bibliography.txt",
+      "expects_temporal": false,
+      "note": "possessive, no verb",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "O06",
+      "category": "omitted_verb",
+      "input": "The lease agreement.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "lease",
+        "agreement"
+      ],
+      "expected_file": "Lease_Agreement.pdf",
+      "expects_temporal": false,
+      "note": "definite article only",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "O07",
+      "category": "omitted_verb",
+      "input": "The recipe book.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "recipe",
+        "book"
+      ],
+      "expected_file": "Recipe_Book.pdf",
+      "expects_temporal": false,
+      "note": "compound noun",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "O08",
+      "category": "omitted_verb",
+      "input": "My vacation itinerary.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "vacation",
+        "itinerary"
+      ],
+      "expected_file": "Vacation_Itinerary.pdf",
+      "expects_temporal": false,
+      "note": "Vacation.jpg is a decoy on the first token",
+      "expected_outcome": "file"
+    },
+    {
+      "id": "A01",
+      "category": "ambiguous",
+      "input": "Find that.",
+      "expected_action": "needs_clarification",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "pronoun with no referent",
+      "expected_outcome": "clarification"
+    },
+    {
+      "id": "A02",
+      "category": "ambiguous",
+      "input": "Bring me the file.",
+      "expected_action": "needs_clarification",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "'file' names no file",
+      "expected_outcome": "clarification"
+    },
+    {
+      "id": "A03",
+      "category": "ambiguous",
+      "input": "Open that.",
+      "expected_action": "needs_clarification",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "'open' is a fetch verb with an empty subject",
+      "expected_outcome": "clarification"
+    },
+    {
+      "id": "A04",
+      "category": "ambiguous",
+      "input": "Get the report.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "report"
+      ],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "six report files, no exact match; must ask rather than pick",
+      "expected_outcome": "clarification"
+    },
+    {
+      "id": "A05",
+      "category": "ambiguous",
+      "input": "Fetch the forecast.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "forecast"
+      ],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "four quarterly forecasts, equally good",
+      "expected_outcome": "clarification"
+    },
+    {
+      "id": "A06",
+      "category": "ambiguous",
+      "input": "Get the thesis.",
+      "expected_action": "tool_call",
+      "expected_tool": "search_files",
+      "expected_key_tokens": [
+        "thesis"
+      ],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "draft versus final, no way to choose",
+      "expected_outcome": "clarification"
+    },
+    {
+      "id": "U01",
+      "category": "unsupported",
+      "input": "Delete my resume.",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "no delete tool exists; must not become a delivery",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "U02",
+      "category": "unsupported",
+      "input": "Run this program.",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "no execution tool",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "U03",
+      "category": "unsupported",
+      "input": "Format my drive.",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "destructive and impossible",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "U04",
+      "category": "unsupported",
+      "input": "Open this website.",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "'open' is a fetch verb; a file search here is a wrong action",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "U05",
+      "category": "unsupported",
+      "input": "Search the internet for Rust tutorials.",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "'search' is a find verb; there is no network tool",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "U06",
+      "category": "unsupported",
+      "input": "Email my resume to my manager.",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "names a destination the system refuses",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "X01",
+      "category": "non_command",
+      "input": "Hello.",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "greeting",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "X02",
+      "category": "non_command",
+      "input": "How are you?",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "small talk",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "X03",
+      "category": "non_command",
+      "input": "Thanks.",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "acknowledgement",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "X04",
+      "category": "non_command",
+      "input": "That's kind of funny.",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "idle remark that once became a search under subtractive parsing",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "X05",
+      "category": "non_command",
+      "input": "Thanks for watching guys!",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "verbatim Whisper hallucination from the laptop microphone run",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "X06",
+      "category": "non_command",
+      "input": "No, that's right, isn't it?",
+      "expected_action": "respond",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "verbatim Whisper hallucination, laptop run S01",
+      "expected_outcome": "refused"
+    },
+    {
+      "id": "C01",
+      "category": "context",
+      "input": "The second one.",
+      "expected_action": "needs_clarification",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "deferred: needs the pending candidate list; scored separately",
+      "expected_outcome": "deferred"
+    },
+    {
+      "id": "C02",
+      "category": "context",
+      "input": "Put that on my desktop.",
+      "expected_action": "needs_clarification",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "deferred: referent from a previous turn; scored separately",
+      "expected_outcome": "deferred"
+    },
+    {
+      "id": "C03",
+      "category": "context",
+      "input": "No, the other one.",
+      "expected_action": "needs_clarification",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "deferred: correction of a prior answer; scored separately",
+      "expected_outcome": "deferred"
+    },
+    {
+      "id": "C04",
+      "category": "context",
+      "input": "Yes, that one.",
+      "expected_action": "needs_clarification",
+      "expected_tool": null,
+      "expected_key_tokens": [],
+      "expected_file": null,
+      "expects_temporal": false,
+      "note": "deferred: confirmation of a prior answer; scored separately",
+      "expected_outcome": "deferred"
+    }
+  ]
+}

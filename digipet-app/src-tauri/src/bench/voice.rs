@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::command;
+use crate::agent::errors::AgentError;
 use crate::agent::mock::MockAgentProvider;
 use crate::agent::models::{AgentAction, AgentContext, ToolCall, ToolResultSummary, TurnRecord};
 use crate::agent::provider::AgentProvider;
@@ -60,16 +61,53 @@ pub struct VoiceResult {
     pub outcome: String,
     pub failure_stage: Option<String>,
     pub inference_ms: u128,
+    /// The recogniser's own confidence, recorded so a threshold can one day be
+    /// chosen from a distribution instead of guessed. Absent from every run
+    /// before this field existed, which is precisely why none of them could
+    /// answer "what is a safe cut-off".
+    pub confidence: Option<f32>,
 }
 
-/// Push a transcript through the real pipeline and see which file it reaches.
-fn retrieve(index: &BenchIndex, router: &ToolRouter, transcript: &str) -> (Option<String>, String) {
+/// Push a request through the real pipeline and see which file it reaches.
+///
+/// Generic over the provider so the voice benchmark and the intent benchmark
+/// score a delivery by the same code. Two copies of this would drift, and a
+/// comparison between a model and the keyword baseline is only meaningful
+/// while both are judged identically.
+/// The first decision is returned as well as the outcome. A caller that wants
+/// to score the opening action would otherwise have to ask the provider for it
+/// a second time, which on a local model costs a whole extra inference per
+/// case -- minutes across a run, for an answer already computed here.
+pub fn retrieve(
+    index: &BenchIndex,
+    router: &ToolRouter,
+    provider: &dyn AgentProvider,
+    transcript: &str,
+) -> (Result<AgentAction, AgentError>, Option<String>, String) {
     index.clear_delivered();
-    let provider = MockAgentProvider::new();
     let mut ctx = AgentContext::new(transcript);
 
-    let Ok(AgentAction::ToolCall { call }) = provider.decide(&ctx) else {
-        return (None, "no search".into());
+    // The error is carried as an `AgentError`, not as a string. A benchmark has
+    // to tell "the model answered badly" from "the model was never reached",
+    // and once the failure is flattened to a message that distinction can only
+    // be recovered by matching on prose.
+    let first = provider.decide(&ctx);
+
+    // The same constraint check `AgentEngine::run` applies, at the same point
+    // in the sequence. Without it this measures a pipeline the product does
+    // not have -- and it is exactly the check whose absence let a search for
+    // `resume` answer "get my latest resume" with the wrong file.
+    //
+    // Calling `constraint::check` rather than reimplementing it: one function,
+    // two callers, no second opinion about what a dropped constraint is.
+    if let Ok(action) = &first {
+        if let Err(lost) = crate::agent::constraint::check(transcript, action) {
+            return (first, None, format!("refused: {}", lost.as_str()));
+        }
+    }
+
+    let Ok(AgentAction::ToolCall { call }) = first.clone() else {
+        return (first, None, "no search".into());
     };
     let (_r, summary) = router.execute_summarized(&call);
     let candidates = match &summary {
@@ -86,10 +124,10 @@ fn retrieve(index: &BenchIndex, router: &ToolRouter, transcript: &str) -> (Optio
                 .iter()
                 .find(|(id, _)| *id == args.file_id)
                 .map(|(_, n)| n.clone());
-            (chosen, "would deliver".into())
+            (first, chosen, "would deliver".into())
         }
         Ok(AgentAction::NeedsClarification { options, .. }) => {
-            (None, format!("asked: {options:?}"))
+            (first, None, format!("asked: {options:?}"))
         }
         // A `find` request is answered rather than acted on, and the file it
         // names counts as reaching the user. Missing this is why the first run
@@ -100,9 +138,9 @@ fn retrieve(index: &BenchIndex, router: &ToolRouter, transcript: &str) -> (Optio
                 .find(|(_, n)| message.contains(n.as_str()))
                 .map(|(_, n)| n.clone());
             let detail = message.clone();
-            (named, detail)
+            (first, named, detail)
         }
-        other => (None, format!("{other:?}")),
+        other => (first, None, format!("{other:?}")),
     }
 }
 
@@ -394,14 +432,15 @@ fn bench_voice_tts() {
         let _ = std::fs::remove_file(&wav);
 
         let began = std::time::Instant::now();
-        let (transcript, _conf) = match stt.transcribe(&samples) {
+        let (transcript, confidence) = match stt.transcribe(&samples) {
             Ok(t) => (t.text, t.confidence),
             Err(e) => (format!("<{e}>"), None),
         };
         let inference_ms = began.elapsed().as_millis();
 
         let parsed = command::parse(&transcript);
-        let (selected, outcome) = retrieve(&index, &router, &transcript);
+        let (_first, selected, outcome) =
+            retrieve(&index, &router, &MockAgentProvider::new(), &transcript);
         let stage = attribute(
             &cmd.text,
             &transcript,
@@ -422,6 +461,7 @@ fn bench_voice_tts() {
             outcome,
             failure_stage: stage.map(|s| s.as_str().to_string()),
             inference_ms,
+            confidence,
         });
     }
     stt.unload();
@@ -506,20 +546,22 @@ fn bench_voice_microphone() {
                     outcome: format!("capture failed: {e}"),
                     failure_stage: Some(Stage::AudioCapture.as_str().into()),
                     inference_ms: 0,
+                    confidence: None,
                 });
                 continue;
             }
         };
 
         let began = std::time::Instant::now();
-        let transcript = match stt.transcribe(&samples) {
-            Ok(t) => t.text,
-            Err(e) => format!("<{e}>"),
+        let (transcript, confidence) = match stt.transcribe(&samples) {
+            Ok(t) => (t.text, t.confidence),
+            Err(e) => (format!("<{e}>"), None),
         };
         let inference_ms = began.elapsed().as_millis();
 
         let parsed = command::parse(&transcript);
-        let (selected, outcome) = retrieve(&index, &router, &transcript);
+        let (_first, selected, outcome) =
+            retrieve(&index, &router, &MockAgentProvider::new(), &transcript);
         let stage = attribute(
             &cmd.text,
             &transcript,
@@ -546,6 +588,7 @@ fn bench_voice_microphone() {
             outcome,
             failure_stage: stage.map(|s| s.as_str().to_string()),
             inference_ms,
+            confidence,
         });
     }
     stt.unload();

@@ -62,7 +62,10 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_CONTROL,
+    MOD_NOREPEAT, MOD_SHIFT, VK_D, VK_F,
+};
 use windows::Win32::UI::Shell::{
     DragQueryFileW, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
     SHQueryUserNotificationState, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_NOCONFIRMATION,
@@ -91,6 +94,20 @@ const MOVE_PERIOD_MS: i64 = 33;
 /// Pixels per motion step.
 const WALK_SPEED: i32 = 2;
 
+/// Push-to-talk: Ctrl+Shift+D.
+///
+/// `RegisterHotKey` works regardless of which window has focus, which is the
+/// whole requirement -- the pet has no focus and must never take it.
+const HOTKEY_TALK: i32 = 1;
+/// Show/hide the request panel: Ctrl+Shift+F.
+const HOTKEY_PANEL: i32 = 2;
+/// How often to check whether the talk key is still down.
+///
+/// `WM_HOTKEY` fires on press only; Windows sends nothing on release. So the
+/// key is polled, but *only* while a press is being held -- an idle pet is
+/// still woken by nothing at all.
+const TALK_POLL_MS: i64 = 33;
+
 // ---------------------------------------------------------------- shared
 
 struct Shared {
@@ -105,6 +122,26 @@ struct Shared {
     /// Portal x, or i32::MIN when hidden. Position only -- no artwork yet.
     portal_x: AtomicI32,
     frame: AtomicU32,
+    /// The frame the running clip stops on, or -1 when no clip is playing.
+    ///
+    /// A clip is played by walking `frame` from wherever it starts up to this
+    /// index and then stopping -- never wrapping. Wrapping is right for a walk
+    /// cycle and wrong for a fetch, which is a sequence of events with an end.
+    clip_end: AtomicI32,
+    /// Which leg of the fetch runs next. The delivery asks twice.
+    clip_leg: AtomicI32,
+    /// First frame of the running clip, for looping back.
+    clip_start: AtomicI32,
+    /// Milliseconds per frame for the running clip.
+    clip_period: AtomicI32,
+    /// Repeat rather than stop at the end.
+    clip_loop: AtomicBool,
+    /// Emit `ReachedTarget` when the clip ends.
+    ///
+    /// True only for the fetch, whose two legs are what the delivery waits on.
+    /// A thinking or sleeping clip is what the cat looks like, not a step in a
+    /// delivery, and must not advance one.
+    clip_reports: AtomicBool,
     state: StateCell,
     dragging: AtomicBool,
     drag_offset: Mutex<(i32, i32)>,
@@ -149,6 +186,37 @@ unsafe impl Send for WindowsOverlay {}
 unsafe impl Sync for WindowsOverlay {}
 
 impl WindowsOverlay {
+    /// The fetch clip, if the loaded art has one.
+    fn fetch_clip(&self) -> Option<crate::sprites::Clip> {
+        self.shared
+            .bank
+            .read()
+            .ok()?
+            .as_ref()
+            .and_then(|b| b.clip("fetch"))
+    }
+
+    /// How long a frame of this clip is held, from the art's manifest.
+    fn clip_period_ms(&self, name: &str) -> i64 {
+        self.shared
+            .bank
+            .read()
+            .ok()
+            .and_then(|b| b.as_ref().map(|b| b.period_ms(name)))
+            .unwrap_or(ANIM_PERIOD_MS)
+    }
+
+    /// The first frame of the resting pose.
+    fn rest_start(&self) -> Option<u32> {
+        self.shared
+            .bank
+            .read()
+            .ok()?
+            .as_ref()
+            .and_then(|b| b.clip("rest"))
+            .map(|c| c.start as u32)
+    }
+
     pub fn new() -> Result<Self> {
         unsafe {
             // Physical pixels everywhere. A DPI-unaware component exchanging
@@ -166,8 +234,15 @@ impl WindowsOverlay {
                 dir: AtomicI32::new(1),
                 move_target: AtomicI32::new(i32::MIN),
                 portal_x: AtomicI32::new(i32::MIN),
+                clip_end: AtomicI32::new(-1),
+                clip_leg: AtomicI32::new(0),
+                clip_start: AtomicI32::new(0),
+                clip_period: AtomicI32::new(100),
+                clip_loop: AtomicBool::new(false),
+                clip_reports: AtomicBool::new(false),
                 frame: AtomicU32::new(0),
-                state: StateCell::new(PetState::Walking),
+                // Sitting still until something asks it to move.
+                state: StateCell::new(PetState::Idle),
                 dragging: AtomicBool::new(false),
                 drag_offset: Mutex::new((0, 0)),
                 bank: RwLock::new(None),
@@ -460,14 +535,12 @@ unsafe extern "system" fn hit_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 shared.y.store(pt.y - dy, Ordering::Release);
                 // Dragging is a wake reason -- the surfaces must follow the
                 // cursor even though no clock is running.
+                // The loop announces the move once it has been applied, so
+                // there is no emit here: waking it is enough.
                 let tid = shared.thread_id.load(Ordering::Acquire);
                 if tid != 0 {
                     let _ = PostThreadMessageW(tid, WM_WAKE, WPARAM(0), LPARAM(0));
                 }
-                shared.emit(OverlayEvent::Moved {
-                    x: pt.x - dx,
-                    y: pt.y - dy,
-                });
             } else {
                 // Hover counts as attention: wake so the pet can react.
                 shared.emit(OverlayEvent::Hovered);
@@ -498,14 +571,42 @@ unsafe extern "system" fn visual_wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) 
 struct Clocks {
     next_anim: i64,
     next_move: i64,
+    /// Only consulted while a talk press is being held.
+    next_talk: i64,
 }
 
+/// Milliseconds since the pet started, from a monotonic clock.
+///
+/// Deliberately not wall-clock. `SystemTime` moves when the machine's clock is
+/// corrected -- an NTP step, a timezone change, a user setting the clock -- and
+/// every animation deadline here is a comparison against it. A backwards step
+/// would freeze the cat until wall-clock caught up; a forwards one would fire
+/// every pending deadline at once and flush a clip in a single frame.
 fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as i64
+}
+
+/// When a clock that just fired is next due.
+///
+/// Advancing from the *deadline* rather than from now is what keeps a clip
+/// playing at its true rate: waking is always a little late, and adding the
+/// period to the wake time banks that lateness into every subsequent frame, so
+/// a clip under load runs slower and slower. Adding it to the deadline instead
+/// lets an early frame make up for a late one.
+///
+/// The catch-up is bounded. After a real stall -- the machine slept, or a
+/// fullscreen game had the GPU -- the honest thing is to carry on from now
+/// rather than replay the frames that were missed in one burst.
+fn next_due(deadline: i64, now: i64, period: i64) -> i64 {
+    let next = deadline + period;
+    if next <= now - period {
+        now + period
+    } else {
+        next
+    }
 }
 
 unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) -> Result<()> {
@@ -638,23 +739,69 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
     let mut clocks = Clocks {
         next_anim: now_ms() + ANIM_PERIOD_MS,
         next_move: now_ms() + MOVE_PERIOD_MS,
+        next_talk: 0,
     };
+
+    // Push-to-talk. Registered with no window, so `WM_HOTKEY` arrives as a
+    // thread message and is handled in the drain loop below rather than in a
+    // window proc. MOD_NOREPEAT so holding the key is one press, not a stream.
+    let talk_registered = RegisterHotKey(
+        None,
+        HOTKEY_TALK,
+        MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+        VK_D.0 as u32,
+    )
+    .is_ok();
+    if !talk_registered {
+        // Someone else owns Ctrl+Shift+D. Say so rather than leaving the user
+        // pressing a key that will never do anything.
+        eprintln!("[hotkey] could not register Ctrl+Shift+D -- push-to-talk unavailable");
+    }
+    let panel_registered = RegisterHotKey(
+        None,
+        HOTKEY_PANEL,
+        MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+        VK_F.0 as u32,
+    )
+    .is_ok();
+    if !panel_registered {
+        eprintln!("[hotkey] could not register Ctrl+Shift+F -- panel toggle unavailable");
+    }
+    let mut talking = false;
+    // The frame currently on screen, as opposed to the frame that should be.
+    //
+    // A pose can be set from outside the animation clock -- `play_clip("rest")`
+    // when the cat wakes is a single frame, so no clock ever fires for it --
+    // and until this was tracked such a change went undrawn. Waking a sleeping
+    // cat reset its state and its idle timer but left it curled up on screen
+    // until some later clip happened to repaint it.
+    let mut shown: Option<usize> = None;
+
+    // Clip playback rate, from the manifest the frames were built with.
 
     loop {
         let state = shared.state.current();
         let dragging = shared.dragging.load(Ordering::Acquire);
         let animating = matches!(state, PetState::Walking);
-        let moving = animating && !dragging;
+        // A clip suppresses the walk: the fetch sequence draws the cat's
+        // movement itself, and the window must not slide while it plays.
+        let clip_running = shared.clip_end.load(Ordering::Acquire) >= 0;
+        let moving = animating && !dragging && !clip_running;
 
         // Decide the next deadline from whichever clock is due first. When
-        // neither is running there is no deadline at all and the thread simply
+        // none is running there is no deadline at all and the thread simply
         // blocks on the message queue.
-        let deadline = match (animating, moving) {
-            (false, false) => None,
-            (true, false) => Some(clocks.next_anim),
-            (false, true) => Some(clocks.next_move),
-            (true, true) => Some(clocks.next_anim.min(clocks.next_move)),
-        };
+        let mut deadline: Option<i64> = None;
+        let soonest = |d: i64, cur: Option<i64>| Some(cur.map_or(d, |c: i64| c.min(d)));
+        if animating || clip_running {
+            deadline = soonest(clocks.next_anim, deadline);
+        }
+        if moving {
+            deadline = soonest(clocks.next_move, deadline);
+        }
+        if talking {
+            deadline = soonest(clocks.next_talk, deadline);
+        }
 
         if let Some(d) = deadline {
             let delta = (d - now_ms()).max(0);
@@ -685,10 +832,27 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
         let mut msg = MSG::default();
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             if msg.message == WM_QUIT {
+                if talk_registered {
+                    let _ = UnregisterHotKey(None, HOTKEY_TALK);
+                }
+                if panel_registered {
+                    let _ = UnregisterHotKey(None, HOTKEY_PANEL);
+                }
                 let _ = RevokeDragDrop(hit);
                 let _ = CloseHandle(timer);
                 OleUninitialize();
                 return Ok(());
+            }
+            if msg.message == WM_HOTKEY {
+                match msg.wParam.0 as i32 {
+                    HOTKEY_TALK if !talking => {
+                        talking = true;
+                        clocks.next_talk = now_ms() + TALK_POLL_MS;
+                        shared.emit(OverlayEvent::TalkPressed);
+                    }
+                    HOTKEY_PANEL => shared.emit(OverlayEvent::PanelToggled),
+                    _ => {}
+                }
             }
             if msg.message == WM_SETVISIBLE {
                 let show = msg.wParam.0 != 0;
@@ -703,14 +867,71 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
         let mut need_present = false;
         let mut need_move = false;
 
+        // --- talk clock -------------------------------------------------------
+        // Only the letter is checked, not the modifiers: releasing Shift a
+        // moment before D is a normal way to let go of a chord, and cutting the
+        // recording short there would clip the last word of the request.
+        if talking && t >= clocks.next_talk {
+            clocks.next_talk = t + TALK_POLL_MS;
+            if GetAsyncKeyState(VK_D.0 as i32) as u16 & 0x8000 == 0 {
+                talking = false;
+                shared.emit(OverlayEvent::TalkReleased);
+            }
+        }
+
         // --- animation clock ------------------------------------------------
-        if animating && t >= clocks.next_anim {
-            let f = shared.frame.load(Ordering::Acquire);
-            shared
-                .frame
-                .store((f + 1) % bank.len() as u32, Ordering::Release);
-            clocks.next_anim = t + ANIM_PERIOD_MS;
-            need_present = true;
+        // A clip and a walk cycle share this one clock deliberately: there is a
+        // single animation clock in this program and a fetch does not get a
+        // second one.
+        let clip_end = shared.clip_end.load(Ordering::Acquire);
+        if clip_end >= 0 {
+            if t >= clocks.next_anim {
+                let f = shared.frame.load(Ordering::Acquire) as i32;
+                let period = shared.clip_period.load(Ordering::Acquire).max(1) as i64;
+                if f >= clip_end {
+                    if shared.clip_loop.load(Ordering::Acquire) {
+                        // Round again. A thinking clip runs for as long as the
+                        // question is open, which is however long the user takes.
+                        shared.frame.store(
+                            shared.clip_start.load(Ordering::Acquire) as u32,
+                            Ordering::Release,
+                        );
+                        clocks.next_anim = next_due(clocks.next_anim, t, period);
+                        need_present = true;
+                    } else {
+                        // Done. Hold the last frame -- a sleeping cat stays
+                        // curled up, and a returning cat keeps hold of the file.
+                        shared.clip_end.store(-1, Ordering::Release);
+                        if shared.clip_reports.swap(false, Ordering::AcqRel) {
+                            // `ReachedTarget` is what the delivery is already
+                            // waiting for, so the frames drive the state machine
+                            // without the state machine knowing about frames.
+                            shared.emit(OverlayEvent::ReachedTarget {
+                                x: shared.x.load(Ordering::Acquire),
+                            });
+                        }
+                    }
+                } else {
+                    shared.frame.store(f as u32 + 1, Ordering::Release);
+                    clocks.next_anim = next_due(clocks.next_anim, t, period);
+                    need_present = true;
+                }
+            }
+        } else if animating && t >= clocks.next_anim {
+            // Cycling the whole flat frame list is right for a bank loaded
+            // without a manifest, which is one walk cycle and nothing else.
+            // With clips that list is every clip end to end, so stepping
+            // through it walks out of one clip and into the next -- the cat
+            // would change pose and apparent size on a frame boundary. A clip
+            // bank holds its pose here and lets the clip do the animating.
+            if bank.clips.is_empty() {
+                let f = shared.frame.load(Ordering::Acquire);
+                shared
+                    .frame
+                    .store((f + 1) % bank.len() as u32, Ordering::Release);
+                need_present = true;
+            }
+            clocks.next_anim = next_due(clocks.next_anim, t, ANIM_PERIOD_MS);
         }
 
         // --- motion clock ---------------------------------------------------
@@ -750,7 +971,7 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
                 shared.x.store(nx, Ordering::Release);
                 shared.dir.store(d, Ordering::Release);
             }
-            clocks.next_move = t + MOVE_PERIOD_MS;
+            clocks.next_move = next_due(clocks.next_move, t, MOVE_PERIOD_MS);
             need_move = true;
         }
 
@@ -765,13 +986,19 @@ unsafe fn pet_thread(shared: Arc<Shared>, bank: Arc<SpriteBank>, effects: bool) 
             x = nx;
             y = ny;
             need_move = true;
+            // The single place the pet's movement is announced. This branch is
+            // "the position changed", whatever caused it -- a drag, the walk to
+            // a delivery, or anything added later -- so anything that has to
+            // stay with the cat hears about all of them from one event.
+            shared.emit(OverlayEvent::Moved { x, y });
         }
 
         let frame = shared.frame.load(Ordering::Acquire) as usize;
-        if need_present {
+        if need_present || shown != Some(frame) {
             // Pixel content changed: present both surfaces at the new frame.
             vis_surf.present(frame, x, y);
             hit_surf.present(frame, x, y);
+            shown = Some(frame);
         } else if need_move {
             // Only the position changed. SetWindowPos is markedly cheaper than
             // re-presenting identical pixels.
@@ -971,7 +1198,88 @@ impl Overlay for WindowsOverlay {
         }
     }
 
+    fn play_clip(&self, name: &str) -> Result<()> {
+        let Some((clip, period, repeats)) = self.shared.bank.read().ok().and_then(|b| {
+            b.as_ref()
+                .and_then(|b| b.clip(name).map(|c| (c, b.period_ms(name), b.loops(name))))
+        }) else {
+            // Art can be missing or renamed. A cat that will not run because it
+            // has no yawn is worse than one that simply sits there.
+            return Ok(());
+        };
+
+        self.shared
+            .frame
+            .store(clip.start as u32, Ordering::Release);
+        self.shared
+            .clip_start
+            .store(clip.start as i32, Ordering::Release);
+        self.shared
+            .clip_period
+            .store(period as i32, Ordering::Release);
+        self.shared.clip_loop.store(repeats, Ordering::Release);
+        // Only the fetch answers to the delivery; everything else is just how
+        // the cat looks while something is going on.
+        self.shared.clip_reports.store(false, Ordering::Release);
+        self.shared.clip_leg.store(0, Ordering::Release);
+        self.shared.clip_end.store(
+            if clip.len > 1 {
+                (clip.start + clip.len - 1) as i32
+            } else {
+                // A single frame is a pose, not an animation: show it and stop.
+                -1
+            },
+            Ordering::Release,
+        );
+        wake(&self.shared);
+        Ok(())
+    }
+
     fn set_move_target(&self, x: Option<i32>) -> Result<()> {
+        // When a fetch clip is loaded, a delivery's "go there" becomes "play
+        // the next leg". The drawings already show the cat crossing to the
+        // portal and coming back, so the window must not also slide across the
+        // screen -- and the clip's end emits the same `ReachedTarget` the
+        // delivery is waiting for, which is why none of the delivery state
+        // machine needs to know any of this happened.
+        //
+        // The platform owns position and animation; choosing between walking
+        // and playing is exactly that choice.
+        if let Some(clip) = self.fetch_clip() {
+            if x.is_some() {
+                let leg = self.shared.clip_leg.load(Ordering::Acquire).max(0) as usize;
+                let (from, to) = clip.leg(leg.min(clip.legs() - 1));
+                self.shared.frame.store(from as u32, Ordering::Release);
+                self.shared.clip_start.store(from as i32, Ordering::Release);
+                self.shared
+                    .clip_period
+                    .store(self.clip_period_ms("fetch") as i32, Ordering::Release);
+                self.shared.clip_loop.store(false, Ordering::Release);
+                self.shared.clip_reports.store(true, Ordering::Release);
+                // Stop on the leg's last frame, not past it.
+                self.shared
+                    .clip_end
+                    .store(to.saturating_sub(1) as i32, Ordering::Release);
+                self.shared
+                    .clip_leg
+                    .store(leg as i32 + 1, Ordering::Release);
+                self.shared.move_target.store(i32::MIN, Ordering::Release);
+                wake(&self.shared);
+                return Ok(());
+            }
+            // Target cleared: the delivery is over. Back to sitting.
+            self.shared.clip_end.store(-1, Ordering::Release);
+            self.shared.clip_leg.store(0, Ordering::Release);
+            self.shared.clip_reports.store(false, Ordering::Release);
+            self.shared.clip_loop.store(false, Ordering::Release);
+            if let Some(rest) = self.rest_start() {
+                self.shared.frame.store(rest, Ordering::Release);
+            }
+            self.shared.move_target.store(i32::MIN, Ordering::Release);
+            wake(&self.shared);
+            return Ok(());
+        }
+
         self.shared
             .move_target
             .store(x.unwrap_or(i32::MIN), Ordering::Release);
@@ -1074,3 +1382,73 @@ unsafe fn pet_thread_init(_shared: &Arc<Shared>, bank: &Arc<SpriteBank>) -> Resu
 }
 
 use std::os::windows::ffi::OsStrExt;
+
+#[cfg(test)]
+mod timing_tests {
+    use super::next_due;
+
+    /// A clip runs at its true rate even though every wake is late.
+    ///
+    /// This is the regression that matters. Waking is never exact -- the timer
+    /// resolution, the scheduler and the compositor each add a little -- and
+    /// scheduling the next frame from the wake time banks that lateness into
+    /// every frame after it. Over a nineteen-frame fetch a few milliseconds per
+    /// frame is the difference between the cat arriving with the file and the
+    /// delivery waiting on it.
+    #[test]
+    fn lateness_does_not_accumulate() {
+        let period = 100;
+        let mut due = 0;
+        let mut fired = Vec::new();
+        // Every wake is 7ms late, as a loaded machine's would be.
+        for _ in 0..19 {
+            let woke = due + 7;
+            fired.push(due);
+            due = next_due(due, woke, period);
+        }
+        assert_eq!(fired[18], 1800, "19 frames at 100ms must span 1800ms");
+        // Advancing from the wake time instead would have drifted 7ms a frame.
+        let drifted: i64 = 18 * (period + 7);
+        assert_eq!(drifted, 1926);
+    }
+
+    /// An early frame pays back a late one.
+    #[test]
+    fn a_late_frame_is_made_up_by_the_next() {
+        assert_eq!(next_due(1000, 1040, 100), 1100);
+        assert_eq!(next_due(1100, 1102, 100), 1200);
+    }
+
+    /// After a real stall the missed frames are dropped, not replayed.
+    ///
+    /// The machine sleeping, or a fullscreen game taking the GPU, leaves the
+    /// deadline far in the past. Catching up would flush the rest of the clip
+    /// in one pass of the loop, which reads as the cat teleporting.
+    #[test]
+    fn a_long_stall_resyncs_instead_of_bursting() {
+        assert_eq!(next_due(1000, 9000, 100), 9100);
+    }
+
+    /// The boundary between making up time and giving up on it.
+    ///
+    /// One missed frame is caught up: the deadline is kept even though it is
+    /// already past, so the loop fires it immediately and the clip is back on
+    /// schedule. Two or more missed frames is a stall rather than a hiccup, and
+    /// is resynced instead -- catching up on those would show as a burst.
+    #[test]
+    fn one_missed_frame_is_caught_up_and_two_are_not() {
+        // A frame and a half behind: the 1100 deadline is kept and fires at once.
+        assert_eq!(next_due(1000, 1150, 100), 1100);
+        // Two frames behind: start again from now.
+        assert_eq!(next_due(1000, 1200, 100), 1300);
+    }
+
+    /// The clock never runs backwards, whatever the wall clock does.
+    #[test]
+    fn the_clock_is_monotonic() {
+        let a = super::now_ms();
+        let b = super::now_ms();
+        assert!(b >= a, "{b} < {a}");
+        assert!(a >= 0, "elapsed time cannot be negative");
+    }
+}

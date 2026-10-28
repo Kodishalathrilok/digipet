@@ -19,7 +19,7 @@ use super::command::{self, Intent};
 use super::errors::AgentError;
 use super::models::{
     AgentAction, AgentContext, CreateDeliveryArgs, DeliveryIdArgs, SearchFilesArgs, ToolCall,
-    ToolResultSummary,
+    ToolResultSummary, TurnRecord,
 };
 use crate::delivery::models::{DeliveryDestination, DeliveryOperation};
 
@@ -43,10 +43,10 @@ impl super::provider::AgentProvider for MockAgentProvider {
     }
 
     fn decide(&self, ctx: &AgentContext) -> Result<AgentAction, AgentError> {
-        match ctx.last() {
+        match ctx.history.last() {
             // Nothing has run yet: read the request.
             None => Ok(first_action(&ctx.request)),
-            Some(summary) => Ok(follow_up(&ctx.request, summary)),
+            Some(turn) => Ok(follow_up(&ctx.request, turn)),
         }
     }
 }
@@ -106,12 +106,38 @@ fn first_action(request: &str) -> AgentAction {
 
 // ----------------------------------------------------------------- step two+
 
-fn follow_up(request: &str, summary: &ToolResultSummary) -> AgentAction {
+fn follow_up(request: &str, turn: &TurnRecord) -> AgentAction {
     let parsed = command::parse(request);
     let intent = parsed.intent;
-    let subject = parsed.query;
 
-    match summary {
+    // Name the words that were actually searched for, not the words this
+    // module would have searched for.
+    //
+    // These are the same string when the mock is driving, because
+    // `first_action` builds the call from `parsed.query`. They come apart the
+    // moment a different provider is in front: asked to "find the presentation
+    // I edited last week", the cloud brain searched for one thing and the
+    // message reported `command::parse`'s reading of the sentence, telling the
+    // user DigiPet had looked for something it never looked for.
+    //
+    // The executed call is right there in the turn, so take it from the
+    // evidence rather than re-deriving it.
+    //
+    // Taken verbatim, *including when it is empty*. A search can legitimately
+    // run on filters alone -- "get the PDF I changed this morning" became an
+    // extension and a time bound with no words at all -- and substituting the
+    // parser's reading there would reintroduce the same lie in a narrower
+    // case. An empty subject falls through to "I could not find that.", which
+    // claims nothing.
+    //
+    // Safe for the keyword provider because `first_action` never emits a
+    // search with an empty query; it asks instead.
+    let subject = match &turn.call {
+        ToolCall::SearchFiles(args) => args.query.trim().to_string(),
+        _ => parsed.query,
+    };
+
+    match &turn.summary {
         ToolResultSummary::Empty => AgentAction::Respond {
             message: if subject.is_empty() {
                 "I could not find that.".into()
@@ -127,6 +153,7 @@ fn follow_up(request: &str, summary: &ToolResultSummary) -> AgentAction {
         ToolResultSummary::Files {
             candidates,
             ambiguous,
+            inconclusive,
         } => {
             // The one rule worth stating twice: when the search itself says it
             // cannot choose, neither does the agent. Delivering the wrong file
@@ -134,6 +161,16 @@ fn follow_up(request: &str, summary: &ToolResultSummary) -> AgentAction {
             if *ambiguous && candidates.len() > 1 {
                 return AgentAction::NeedsClarification {
                     message: "I found a few that match. Which one?".into(),
+                    options: candidates.iter().take(4).map(|(_, n)| n.clone()).collect(),
+                };
+            }
+            // A different failure with the same remedy. The check above needs
+            // two candidates to compare; this one fires when there is a single
+            // weak match, which is exactly what a misheard command produces.
+            // Without it, "Get team students and we'll see." delivered a file.
+            if *inconclusive {
+                return AgentAction::NeedsClarification {
+                    message: "I did not catch that clearly. Did you mean one of these?".into(),
                     options: candidates.iter().take(4).map(|(_, n)| n.clone()).collect(),
                 };
             }

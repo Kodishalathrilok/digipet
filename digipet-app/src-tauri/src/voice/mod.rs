@@ -33,6 +33,8 @@ pub mod stt;
 pub mod whisper;
 
 #[cfg(test)]
+mod brain_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod trace;
@@ -282,6 +284,7 @@ impl VoiceService {
         };
 
         self.set_state(VoiceState::Transcribing);
+        let stt_started = std::time::Instant::now();
         let transcript = match session.finish() {
             Ok(t) => t,
             Err(e) => {
@@ -297,14 +300,32 @@ impl VoiceService {
         // The transcript is logged because a user debugging a misheard command
         // needs to see what the engine actually produced. Audio never is, and
         // there is nothing else about the utterance to log.
+        // Three things are logged, separately, because they fail separately:
+        // what the recogniser heard, what the brain did with it, and how long
+        // each took. A single combined line makes a slow model and a misheard
+        // word look the same from the outside.
+        //
+        // Audio is never logged, and neither is any credential.
+        let stt_ms = stt_started.elapsed().as_millis();
         eprintln!(
-            "[voice] heard {:?} via {}",
-            transcript.text, transcript.provider
+            "[voice] heard {:?} via {} (conf {}, stt {stt_ms}ms)",
+            transcript.text,
+            transcript.provider,
+            transcript
+                .confidence
+                .map(|c| format!("{c:.2}"))
+                .unwrap_or_else(|| "n/a".into()),
         );
 
         self.set_state(VoiceState::Thinking);
+        let brain_started = std::time::Instant::now();
         let outcome = self.act(&transcript);
-        eprintln!("[voice] {}", outcome.message());
+        let brain_ms = brain_started.elapsed().as_millis();
+        eprintln!(
+            "[voice] {} (brain {brain_ms}ms, total {}ms)",
+            outcome.message(),
+            stt_ms + brain_ms
+        );
         self.set_state(VoiceState::Idle);
 
         Ok(VoiceCommandResult {
@@ -339,8 +360,18 @@ impl VoiceService {
     ///
     /// The single point where voice reaches anything else, and it reaches
     /// exactly one thing. Keeping it to one line makes the boundary auditable.
+    ///
+    /// The transcript goes through **verbatim**. Nothing here rewrites it,
+    /// trims it or second-guesses it: what the recogniser produced is what the
+    /// brain reads, so a bad transcript fails visibly instead of being quietly
+    /// repaired into something that looks like a command.
+    ///
+    /// What does travel with it is the recogniser's confidence, which used to
+    /// be attached to the result *after* the action had already run -- useful
+    /// for a log and useless for a decision.
     fn act(&self, transcript: &Transcript) -> AgentOutcome {
-        self.agent.handle(&transcript.text)
+        self.agent
+            .handle_utterance(&transcript.text, transcript.confidence)
     }
 
     /// The typed equivalent of a press. Always available, even when speech is

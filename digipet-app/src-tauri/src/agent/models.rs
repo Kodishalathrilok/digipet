@@ -37,6 +37,14 @@ pub struct SearchFilesArgs {
     pub modified_before: Option<i64>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// A time expression in the user's own words -- "yesterday", "latest",
+    /// "two days ago" -- resolved against the clock by `agent::when`.
+    ///
+    /// The model must never compute epoch seconds. Measured on the intent
+    /// benchmark it got that arithmetic wrong four times in five, landing
+    /// bounds in the future and excluding every file that exists.
+    #[serde(default)]
+    pub when: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Default)]
@@ -119,6 +127,8 @@ pub enum ToolResult {
     Files {
         results: Vec<crate::files::models::FileMeta>,
         ambiguous: bool,
+        /// Nothing found accounts for enough of the request to act on.
+        inconclusive: bool,
     },
     Projects {
         results: Vec<crate::projects::models::ProjectMeta>,
@@ -141,6 +151,8 @@ pub enum ToolResultSummary {
     Files {
         candidates: Vec<(String, String)>,
         ambiguous: bool,
+        /// Nothing found accounts for enough of the request to act on.
+        inconclusive: bool,
     },
     Projects {
         candidates: Vec<(String, String)>,

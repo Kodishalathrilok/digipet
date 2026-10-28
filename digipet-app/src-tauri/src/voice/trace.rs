@@ -174,9 +174,13 @@ fn manual_pipeline_trace() {
             if let ToolResultSummary::Files {
                 candidates,
                 ambiguous,
+                inconclusive,
             } = &summary
             {
                 eprintln!("  ambiguous         {ambiguous}");
+                // The two refusal signals are separate, and a trace that showed
+                // only one would send the reader hunting for the wrong bug.
+                eprintln!("  inconclusive      {inconclusive}   (query coverage below the floor)");
                 for (i, (_, name)) in candidates.iter().take(5).enumerate() {
                     eprintln!("  candidate {i}       {name}");
                 }

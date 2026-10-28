@@ -467,6 +467,7 @@ fn ambiguity_produces_a_question_not_a_guess() {
                 ("f_2".into(), "resume 2025.pdf".into()),
             ],
             ambiguous: true,
+            inconclusive: false,
         },
     });
     match MockAgentProvider::new().decide(&c).unwrap() {
@@ -485,6 +486,7 @@ fn a_confident_single_match_becomes_a_delivery() {
         summary: ToolResultSummary::Files {
             candidates: vec![("f_1".into(), "resume.pdf".into())],
             ambiguous: false,
+            inconclusive: false,
         },
     });
     match MockAgentProvider::new().decide(&c).unwrap() {
@@ -508,6 +510,7 @@ fn asking_where_something_is_does_not_fetch_it() {
         summary: ToolResultSummary::Files {
             candidates: vec![("f_1".into(), "resume.pdf".into())],
             ambiguous: false,
+            inconclusive: false,
         },
     });
     match MockAgentProvider::new().decide(&c).unwrap() {
@@ -520,7 +523,15 @@ fn asking_where_something_is_does_not_fetch_it() {
 fn nothing_found_is_said_plainly() {
     let mut c = ctx("fetch my tax return");
     c.history.push(TurnRecord {
-        call: ToolCall::SearchFiles(SearchFilesArgs::default()),
+        // The query the mock's own `first_action` would have produced. It used
+        // to be `default()` here, which is a turn the mock cannot generate --
+        // it asks rather than searching with an empty query -- and the message
+        // now reports the search that actually ran, so the fixture has to be
+        // one that could actually have run.
+        call: ToolCall::SearchFiles(SearchFilesArgs {
+            query: "tax return".into(),
+            ..Default::default()
+        }),
         summary: ToolResultSummary::Empty,
     });
     match MockAgentProvider::new().decide(&c).unwrap() {
@@ -714,4 +725,33 @@ fn directories_are_never_offered_as_candidates() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// What the panel actually receives when the cat asks which file.
+///
+/// The candidate list arrives as JSON, and a name the UI cannot read is a list
+/// the user cannot answer -- so the wire format is worth pinning rather than
+/// assuming.
+#[test]
+fn the_clarification_wire_format_carries_readable_options() {
+    let out = AgentOutcome::NeedsClarification {
+        message: "I found a few that match. Which one?".into(),
+        options: vec!["Resume.pdf — Desktop".into(), "Resume (1).pdf".into()],
+    };
+    let json = serde_json::to_string(&out).unwrap();
+    eprintln!("wire: {json}");
+    assert!(
+        json.contains("\"outcome\":\"NEEDS_CLARIFICATION\""),
+        "{json}"
+    );
+    assert!(
+        json.contains("Resume.pdf"),
+        "options lost on the wire: {json}"
+    );
+
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let opts = v.get("options").and_then(|o| o.as_array());
+    assert!(opts.is_some(), "no `options` array in {json}");
+    assert_eq!(opts.unwrap().len(), 2, "{json}");
+    assert_eq!(opts.unwrap()[0].as_str(), Some("Resume.pdf — Desktop"));
 }

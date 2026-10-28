@@ -237,6 +237,7 @@ fn evaluate(
         ToolResultSummary::Files {
             candidates,
             ambiguous,
+            ..
         } => (candidates.clone(), *ambiguous),
         _ => (Vec::new(), false),
     };
