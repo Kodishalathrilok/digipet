@@ -36,9 +36,9 @@
           </button>
         </header>
 
-        <p id="detail" class="detail">Hold Ctrl+Shift+D to talk, or just type.</p>
+        <p id="detail" class="detail" role="status">Hold Ctrl+Shift+D to talk, or just type.</p>
 
-        <ol id="candidates" class="candidates" hidden></ol>
+        <ol id="candidates" class="candidates" aria-label="Matching files" hidden></ol>
 
         <form id="form" class="row" autocomplete="off">
           <input
@@ -64,7 +64,7 @@
         </form>
 
         <div id="model" class="model" hidden>
-          <span id="model-text">Speech model not installed &mdash; typing still works.</span>
+          <span id="model-text" role="status">Speech model not installed &mdash; typing still works.</span>
           <button id="model-get" class="link" type="button">Download</button>
         </div>
       </div>

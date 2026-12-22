@@ -104,7 +104,7 @@ const modelRow = document.getElementById("model") as HTMLDivElement;
 const modelText = document.getElementById("model-text") as HTMLSpanElement;
 const modelGet = document.getElementById("model-get") as HTMLButtonElement;
 
-const ASK_PLACEHOLDER = "which one? name it, or “the second one”…";
+const ASK_PLACEHOLDER = "name it, or “the second one”…";
 const IDLE_PLACEHOLDER = "get my resume…";
 
 let state: PanelState = "IDLE";
@@ -127,21 +127,18 @@ function showCandidates(options: string[]) {
       const li = document.createElement("li");
       // The label may already carry a folder ("Resume.pdf — Downloads") where
       // the backend found the name alone would not identify one file.
-      li.textContent = name;
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.textContent = name;
+      pick.title = name; // long names are cut off with an ellipsis
       // Clicking is a shortcut for typing the name; it goes through the same
       // request path, so the backend still does the selecting.
-      li.tabIndex = 0;
       // Submit the position, not the label. Two files can share a display
       // name -- once DigiPet has delivered anything, the copy and the original
       // both read "Resume.pdf" -- and a position cannot be ambiguous.
       const choice = String(i + 1);
-      li.addEventListener("click", () => void submit(choice));
-      li.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          void submit(choice);
-        }
-      });
+      pick.addEventListener("click", () => void submit(choice));
+      li.append(pick);
       return li;
     }),
   );
@@ -184,6 +181,7 @@ async function submit(request: string) {
     clearCandidates();
     detailEl.textContent = String(e);
     setState("ERROR");
+    input.focus(); // disabling it while submitting dropped the focus
   }
 }
 

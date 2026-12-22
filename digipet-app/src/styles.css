@@ -128,14 +128,14 @@ body {
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: lowercase;
-  color: var(--mood);
+  color: var(--ink-soft); /* the dot carries the mood; its colours are too pale for text */
 }
 
 .close {
   margin-left: auto;
   background: none;
   border: 0;
-  color: var(--faint);
+  color: var(--ink-soft);
   font-size: 17px;
   line-height: 1;
   cursor: pointer;
@@ -185,13 +185,13 @@ body {
 }
 
 .input::placeholder {
-  color: var(--faint);
+  color: var(--ink-soft);
   font-weight: 500;
 }
 
 .input:focus {
   outline: none;
-  border-color: var(--ice);
+  border-color: var(--ink);
   background: var(--fur);
 }
 
@@ -220,9 +220,15 @@ body {
 
 .send:focus-visible,
 .close:focus-visible,
-.candidates li:focus-visible {
-  outline: 2px solid var(--ice);
+.link:focus-visible {
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
+}
+
+/* Inset: the scrolling list would clip a ring drawn outside. */
+.candidates button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
 }
 
 /* --- the candidates it is weighing up ---------------------------------- */
@@ -250,6 +256,13 @@ body {
      away. The pills rendered; the names did not. Let them keep their height
      and let the container scroll, which is what the scrollbar is for. */
   flex-shrink: 0;
+}
+
+.candidates button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
   cursor: pointer;
   border-radius: 999px;
   padding: 3px 11px;
@@ -268,14 +281,14 @@ body {
   counter-reset: pick;
 }
 
-.candidates li::before {
+.candidates button::before {
   content: counter(pick) " ";
-  color: var(--faint);
+  color: var(--ink-soft);
   font-weight: 700;
   margin-right: 4px;
 }
 
-.candidates li:hover {
+.candidates button:hover {
   border-color: var(--ice);
   color: var(--ink);
   background: var(--fur);
@@ -289,7 +302,7 @@ body {
   gap: 6px;
   font-size: 11px;
   font-weight: 500;
-  color: var(--faint);
+  color: var(--ink-soft);
   border-top: 1.5px solid var(--line);
   padding-top: 6px;
 }
@@ -301,7 +314,7 @@ body {
 .link {
   background: none;
   border: 0;
-  color: var(--blush);
+  color: var(--ink);
   font: inherit;
   font-size: 11px;
   font-weight: 700;
@@ -318,7 +331,7 @@ body {
 }
 
 /* --- moods -------------------------------------------------------------
- * The dot and the label take the cat's own colours, so the bubble changes
+ * The dot takes the cat's own colours, so the bubble changes
  * temperature with what it is doing rather than lighting up a status LED.
  */
 
@@ -355,7 +368,7 @@ body {
 }
 
 /* While it is waiting on an answer the input is where the eye should go. */
-.bubble[data-state="WAITING_FOR_CLARIFICATION"] .input {
+.bubble[data-state="WAITING_FOR_CLARIFICATION"] .input:not(:focus) {
   border-color: var(--blush);
 }
 
