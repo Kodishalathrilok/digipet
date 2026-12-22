@@ -1,116 +1,427 @@
-.logo.vite:hover {
-  filter: drop-shadow(0 0 2em #747bff);
-}
+/* DigiPet's thought bubble.
+ *
+ * The window is transparent and undecorated, so everything visible is painted
+ * here. The body must stay transparent — an opaque body would show as a grey
+ * rectangle with the bubble floating inside it.
+ *
+ * The palette is taken from the cat itself rather than chosen: the ink of its
+ * outline, the blush of its inner ear, the ice blue of its eyes, the lavender
+ * grey of its paws and tail tip. Nothing here is a colour the cat is not.
+ */
 
-.logo.typescript:hover {
-  filter: drop-shadow(0 0 2em #2d79c7);
-}
 :root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 400;
-
-  color: #0f0f0f;
-  background-color: #f6f6f6;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
+  --ink: #2b2b31; /* the outline */
+  --ink-soft: #6f6f7d;
+  --faint: #a8a7b6;
+  --blush: #f98a8a; /* inner ear */
+  --ice: #7fd8e8; /* eyes */
+  --lilac: #c9c7dc; /* paws, tail tip */
+  --fur: #ffffff;
+  --fur-warm: #fbfbfd;
+  --line: #e6e5ee;
+  --mood: var(--faint);
 }
 
-.container {
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
   margin: 0;
-  padding-top: 10vh;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: Quicksand, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* --- the bubble as a whole -------------------------------------------- */
+
+.bubble {
+  height: 100%;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  text-align: center;
+  padding: 6px 10px 0;
 }
 
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: 0.75s;
+/* The blob. Asymmetric radii so it reads as drawn rather than as a rounded
+   rectangle — a thought is not a box. */
+.blob {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 15px 13px;
+  background: var(--fur);
+  border: 2px solid var(--ink);
+  border-radius: 28px 30px 26px 32px;
+  box-shadow: 0 6px 18px rgb(43 43 49 / 14%);
+  animation: breathe 5s ease-in-out infinite;
 }
 
-.logo.tauri:hover {
-  filter: drop-shadow(0 0 2em #24c8db);
+/* The trail of puffs, pointing down at the cat's head. Sized like a thought
+   trailing off, not like a speech tail. */
+.puffs {
+  order: 2;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  /* Overridden from Rust so the trail keeps pointing at the cat's head
+     even when the bubble is clamped against a screen edge. */
+  padding: 5px 0 0 36px;
+  height: 26px;
 }
+
+.puffs span {
+  background: var(--fur);
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  display: block;
+}
+
+.puffs span:nth-child(1) {
+  width: 13px;
+  height: 13px;
+}
+.puffs span:nth-child(2) {
+  width: 9px;
+  height: 9px;
+  opacity: 0.9;
+}
+.puffs span:nth-child(3) {
+  width: 6px;
+  height: 6px;
+  opacity: 0.75;
+}
+
+/* A slow rise and fall, so it looks like it is being thought rather than
+   printed. Small enough not to distract. */
+@keyframes breathe {
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+/* --- status line ------------------------------------------------------- */
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.mood {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--mood);
+  flex: none;
+}
+
+.label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: lowercase;
+  color: var(--mood);
+}
+
+.close {
+  margin-left: auto;
+  background: none;
+  border: 0;
+  color: var(--faint);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 1px 5px;
+  border-radius: 8px;
+  font-family: inherit;
+}
+
+.close:hover {
+  background: var(--line);
+  color: var(--ink);
+}
+
+/* --- what it is saying ------------------------------------------------- */
+
+.detail {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--ink);
+  min-height: 2.9em;
+  overflow-y: auto;
+  user-select: text;
+}
+
+/* --- the ask ----------------------------------------------------------- */
 
 .row {
   display: flex;
-  justify-content: center;
+  gap: 7px;
+  align-items: center;
 }
 
-a {
+.input {
+  flex: 1;
+  min-width: 0;
+  background: var(--fur-warm);
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  padding: 8px 14px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
   font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
+  user-select: text;
 }
 
-a:hover {
-  color: #535bf2;
-}
-
-h1 {
-  text-align: center;
-}
-
-input,
-button {
-  border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
+.input::placeholder {
+  color: var(--faint);
   font-weight: 500;
-  font-family: inherit;
-  color: #0f0f0f;
-  background-color: #ffffff;
-  transition: border-color 0.25s;
-  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
 }
 
-button {
-  cursor: pointer;
-}
-
-button:hover {
-  border-color: #396cd8;
-}
-button:active {
-  border-color: #396cd8;
-  background-color: #e8e8e8;
-}
-
-input,
-button {
+.input:focus {
   outline: none;
+  border-color: var(--ice);
+  background: var(--fur);
 }
 
-#greet-input {
-  margin-right: 5px;
+.send {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  background: var(--ice);
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  cursor: pointer;
+  padding: 0;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: #f6f6f6;
-    background-color: #2f2f2f;
-  }
+.send:hover {
+  background: var(--blush);
+}
 
-  a:hover {
-    color: #24c8db;
-  }
+.send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 
-  input,
-  button {
-    color: #ffffff;
-    background-color: #0f0f0f98;
+.send:focus-visible,
+.close:focus-visible,
+.candidates li:focus-visible {
+  outline: 2px solid var(--ice);
+  outline-offset: 2px;
+}
+
+/* --- the candidates it is weighing up ---------------------------------- */
+
+.candidates {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 5.4rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.candidates[hidden] {
+  display: none;
+}
+
+.candidates li {
+  /* Never shrink. The list is a column flex container with a max-height, so
+     without this the items share that height between them: ten candidates were
+     squeezed from 24px to 9px each, which is padding and border with the text
+     box crushed to nothing, and `overflow: hidden` then clipped every name
+     away. The pills rendered; the names did not. Let them keep their height
+     and let the container scroll, which is what the scrollbar is for. */
+  flex-shrink: 0;
+  cursor: pointer;
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  background: var(--fur-warm);
+  border: 1.5px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  counter-increment: pick;
+}
+
+.candidates {
+  counter-reset: pick;
+}
+
+.candidates li::before {
+  content: counter(pick) " ";
+  color: var(--faint);
+  font-weight: 700;
+  margin-right: 4px;
+}
+
+.candidates li:hover {
+  border-color: var(--ice);
+  color: var(--ink);
+  background: var(--fur);
+}
+
+/* --- speech model notice ----------------------------------------------- */
+
+.model {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--faint);
+  border-top: 1.5px solid var(--line);
+  padding-top: 6px;
+}
+
+.model[hidden] {
+  display: none;
+}
+
+.link {
+  background: none;
+  border: 0;
+  color: var(--blush);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.link:disabled {
+  opacity: 0.6;
+  cursor: default;
+  text-decoration: none;
+}
+
+/* --- moods -------------------------------------------------------------
+ * The dot and the label take the cat's own colours, so the bubble changes
+ * temperature with what it is doing rather than lighting up a status LED.
+ */
+
+.bubble[data-activity="listening"] {
+  --mood: var(--blush);
+}
+.bubble[data-activity="thinking"],
+.bubble[data-activity="searching"],
+.bubble[data-activity="answering"],
+.bubble[data-activity="delivering"] {
+  --mood: var(--ice);
+}
+.bubble[data-activity="asking"] {
+  --mood: var(--blush);
+}
+.bubble[data-activity="success"] {
+  --mood: #7fc8a0;
+}
+.bubble[data-activity="error"] {
+  --mood: #e0a45c;
+}
+
+/* An open microphone has to be unmistakable, so the whole blob pulses. */
+.bubble[data-activity="listening"] .blob {
+  animation: listening 1.1s ease-in-out infinite;
+  border-color: var(--blush);
+}
+
+@keyframes listening {
+  50% {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 22px rgb(249 138 138 / 34%);
   }
-  button:active {
-    background-color: #0f0f0f69;
+}
+
+/* While it is waiting on an answer the input is where the eye should go. */
+.bubble[data-state="WAITING_FOR_CLARIFICATION"] .input {
+  border-color: var(--blush);
+}
+
+.bubble[data-state="SUBMITTING"] .input {
+  opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blob,
+  .bubble[data-activity="listening"] .blob {
+    animation: none;
+  }
+}
+
+/* --- the file tag -------------------------------------------------------
+ * Pinned beside the cat after a delivery, saying which file it actually
+ * fetched. The frames draw a generic book; this is the part that knows the
+ * name. Small and quiet -- it is a luggage label, not a notification.
+ */
+
+.tag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 5px;
+  padding: 6px 12px 6px 9px;
+  background: var(--fur);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 0 3px 10px rgb(43 43 49 / 18%);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  animation: tag-in 260ms cubic-bezier(0.2, 1.3, 0.4, 1) both;
+}
+
+.tag[hidden] {
+  display: none;
+}
+
+.tag svg {
+  flex: none;
+}
+
+.tag span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Arrives with a small hop, as though the cat just set it down. */
+@keyframes tag-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+}
+
+/* In tag view the bubble is not rendered at all. */
+body.view-tag .bubble {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tag {
+    animation: none;
   }
 }

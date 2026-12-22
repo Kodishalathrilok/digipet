@@ -11,7 +11,38 @@
   },
   "app": {
     "withGlobalTauri": true,
-    "windows": [],
+    "windows": [
+      {
+        "label": "panel",
+        "title": "DigiPet",
+        "width": 340,
+        "height": 268,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "center": false,
+        "visible": false
+      },
+      {
+        "label": "tag",
+        "title": "DigiPet file",
+        "url": "index.html?view=tag",
+        "width": 190,
+        "height": 46,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "focus": false,
+        "center": false,
+        "visible": false
+      }
+    ],
     "security": {
       "csp": null
     }

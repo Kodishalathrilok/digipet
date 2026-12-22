@@ -32,7 +32,7 @@
 use std::time::Duration;
 
 use super::errors::AgentError;
-use super::models::{AgentContext, AgentAction, ToolResultSummary};
+use super::models::{AgentContext, AgentAction};
 use super::provider::{self, AgentProvider, SYSTEM_PROMPT};
 
 /// Where Ollama listens by default.
@@ -151,25 +151,28 @@ impl OllamaProvider {
             .to_string())
     }
 
-    /// The full prompt for one turn: the request, plus whatever the tools have
-    /// already said. Kept small on purpose -- the context an agent sees is the
-    /// injection surface, and a long one is also slower on a laptop.
-    fn user_prompt(ctx: &AgentContext, now: i64) -> String {
-        let mut p = format!("Current time is {now} epoch seconds.\n\n");
-        for turn in &ctx.history {
-            p.push_str(&format!("Previous step: {}\n", summarise(&turn.summary)));
-        }
-        p.push_str(&format!("\nUser request: {}\n\nJSON:", ctx.request));
-        p
+    /// The user turn: the clock and the request, and nothing else.
+    ///
+    /// Takes the request as a `&str` rather than an `AgentContext` on purpose.
+    /// This used to render every earlier tool result into the prompt as
+    /// `name (id: ...)`, which is how a local model came to pick files from a
+    /// candidate list. The engine no longer asks a provider anything after the
+    /// first step (`engine::next_action`), and this signature means the model
+    /// input cannot carry history even if a caller tried -- the same shape as
+    /// `CloudLlmProvider::build_payload`.
+    ///
+    /// Byte-identical to the old first-step prompt, so recorded opening-action
+    /// results stay comparable.
+    fn user_prompt(request: &str, now: i64) -> String {
+        format!("Current time is {now} epoch seconds.\n\n\nUser request: {request}\n\nJSON:")
     }
 
-    /// Decide with an explicit clock, so a temporal case is reproducible
-    /// instead of depending on the day the benchmark ran.
-    pub fn decide_at(&self, ctx: &AgentContext, now: i64) -> Result<AgentAction, AgentError> {
+    /// Everything sent to the local server, as a value a test can inspect.
+    fn body(&self, request: &str, now: i64) -> serde_json::Value {
         let mut body = serde_json::json!({
             "model": self.model,
             "system": SYSTEM_PROMPT,
-            "prompt": OllamaProvider::user_prompt(ctx, now),
+            "prompt": OllamaProvider::user_prompt(request, now),
             "stream": false,
             "keep_alive": self.keep_alive,
             "options": { "temperature": 0.0, "seed": 0 },
@@ -180,56 +183,14 @@ impl OllamaProvider {
         if let Some(t) = self.think {
             body["think"] = serde_json::json!(t);
         }
-
-        let raw = self.post(body)?;
-        provider::parse_action(&raw)
+        body
     }
-}
 
-/// One tool result, in as few words as carry the meaning.
-fn summarise(s: &ToolResultSummary) -> String {
-    match s {
-        ToolResultSummary::Files {
-            candidates,
-            ambiguous,
-            inconclusive,
-        } => {
-            // The id, not just the name. A model handed only names cannot fill
-            // `file_id`, so every delivery fails and the run measures the
-            // prompt rather than the model -- which is exactly what the first
-            // qwen3 run did before this line changed.
-            let names: Vec<String> = candidates
-                .iter()
-                .map(|(id, n)| format!("{n} (id: {id})"))
-                .collect();
-            let flag = match (ambiguous, inconclusive) {
-                (true, _) => " (too close to choose between)",
-                (_, true) => " (none of these really matches the request)",
-                _ => "",
-            };
-            format!(
-                "search returned {} file(s){flag}: {}",
-                candidates.len(),
-                names.join(", ")
-            )
-        }
-        ToolResultSummary::Projects { candidates } => {
-            // The id, not just the name. A model handed only names cannot fill
-            // `file_id`, so every delivery fails and the run measures the
-            // prompt rather than the model -- which is exactly what the first
-            // qwen3 run did before this line changed.
-            let names: Vec<String> = candidates
-                .iter()
-                .map(|(id, n)| format!("{n} (id: {id})"))
-                .collect();
-            format!("project search returned: {}", names.join(", "))
-        }
-        ToolResultSummary::Delivery {
-            delivery_id,
-            status,
-        } => format!("delivery {delivery_id} is {status}"),
-        ToolResultSummary::Empty => "search returned nothing".into(),
-        ToolResultSummary::Error(e) => format!("the previous step failed: {e}"),
+    /// Decide with an explicit clock, so a temporal case is reproducible
+    /// instead of depending on the day the benchmark ran.
+    pub fn decide_at(&self, ctx: &AgentContext, now: i64) -> Result<AgentAction, AgentError> {
+        let raw = self.post(self.body(&ctx.request, now))?;
+        provider::parse_action(&raw)
     }
 }
 
@@ -353,27 +314,28 @@ mod tests {
         );
     }
 
-    /// A model can only name a file the search told it about, so the summary
-    /// has to carry ids. Without this the delivery step is unreachable.
+    /// The whole body sent to the local server: its keys, and its prompt.
+    ///
+    /// Replaces two tests that asserted the opposite -- that search results
+    /// and their ids were rendered into the prompt so the model could choose a
+    /// file. That was the channel `engine::next_action` closes. Pinned at the
+    /// point the model input is built rather than at the provider interface,
+    /// because that is where a candidate list would have to enter.
     #[test]
-    fn the_search_summary_carries_ids_the_model_can_deliver() {
-        let s = summarise(&ToolResultSummary::Files {
-            candidates: vec![("file-7".into(), "Resume.pdf".into())],
-            ambiguous: false,
-            inconclusive: false,
-        });
-        assert!(s.contains("Resume.pdf"), "{s}");
-        assert!(s.contains("file-7"), "{s}");
-    }
+    fn the_body_carries_the_request_and_nothing_else() {
+        let p = OllamaProvider::new("test-model");
+        let body = p.body("get my resume", 1_700_000_000);
 
-    #[test]
-    fn history_is_rendered_for_the_model() {
-        let mut ctx = AgentContext::new("get my resume");
-        assert!(OllamaProvider::user_prompt(&ctx, 1_700_000_000).contains("1700000000"));
-        ctx.history.push(crate::agent::models::TurnRecord {
-            call: ToolCall::SearchFiles(SearchFilesArgs::default()),
-            summary: ToolResultSummary::Empty,
-        });
-        assert!(OllamaProvider::user_prompt(&ctx, 0).contains("returned nothing"));
+        let mut keys: Vec<&str> = body.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        keys.sort_unstable();
+        // `format` and `think` appear only when their env switches are set.
+        keys.retain(|k| *k != "format" && *k != "think");
+        assert_eq!(keys, ["keep_alive", "model", "options", "prompt", "stream", "system"]);
+
+        assert_eq!(
+            body["prompt"],
+            "Current time is 1700000000 epoch seconds.\n\n\nUser request: get my resume\n\nJSON:"
+        );
+        assert_eq!(body["system"], SYSTEM_PROMPT);
     }
 }

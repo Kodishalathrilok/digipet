@@ -106,7 +106,13 @@ fn first_action(request: &str) -> AgentAction {
 
 // ----------------------------------------------------------------- step two+
 
-fn follow_up(request: &str, turn: &TurnRecord) -> AgentAction {
+/// Every decision after the opening search, for every provider.
+///
+/// `engine::next_action` calls this directly once there is history, so this
+/// function -- not whichever model read the request -- is what chooses a file,
+/// asks a question, or declines. It is deterministic and sees the router's
+/// summary, which is the only place candidate ids exist on the agent side.
+pub(crate) fn follow_up(request: &str, turn: &TurnRecord) -> AgentAction {
     let parsed = command::parse(request);
     let intent = parsed.intent;
 

@@ -3,37 +3,85 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>digipet</title>
-    <style>
-      /* The whole page must be transparent: anything opaque here would show up
-         as a grey sheet covering the user's screen. */
-      html, body {
-        margin: 0;
-        padding: 0;
-        width: 100%;
-        height: 100%;
-        background: transparent;
-        overflow: hidden;
-        /* Belt and braces -- the window is already WS_EX_TRANSPARENT. */
-        pointer-events: none;
-        user-select: none;
-      }
-      #stage { display: block; width: 100%; height: 100%; }
-      /* Debug HUD, toggled from Rust. Never interactive. */
-      #hud {
-        position: fixed; top: 8px; left: 8px;
-        font: 12px/1.5 ui-monospace, Consolas, monospace;
-        color: #9fe;
-        background: rgba(0,0,0,.55);
-        padding: 6px 9px; border-radius: 6px;
-        white-space: pre; pointer-events: none;
-        display: none;
-      }
-    </style>
+    <title>DigiPet</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Quicksand:wght@500;600;700&display=swap"
+    />
+    <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
-    <canvas id="stage"></canvas>
-    <div id="hud"></div>
+    <!--
+      The cat's thought bubble.
+
+      This is NOT the cat: the cat is drawn by native layered windows from Rust
+      and nothing in this document renders it. This window floats above the
+      cat's head and is what it appears to be thinking, so it is shaped like a
+      thought — a soft blob with a trail of little puffs pointing down at the
+      cat — rather than like a dialog box.
+    -->
+    <main class="bubble" data-activity="idle" data-state="IDLE">
+      <div class="puffs" aria-hidden="true">
+        <span></span><span></span><span></span>
+      </div>
+
+      <div class="blob">
+        <header class="bar">
+          <span class="mood" aria-hidden="true"></span>
+          <span id="label" class="label">ready</span>
+          <button id="close" class="close" title="Hide (Ctrl+Shift+F)" aria-label="Hide">
+            &times;
+          </button>
+        </header>
+
+        <p id="detail" class="detail">Hold Ctrl+Shift+D to talk, or just type.</p>
+
+        <ol id="candidates" class="candidates" hidden></ol>
+
+        <form id="form" class="row" autocomplete="off">
+          <input
+            id="request"
+            class="input"
+            type="text"
+            placeholder="get my resume&hellip;"
+            autocomplete="off"
+            aria-label="Ask DigiPet for a file"
+          />
+          <button id="send" class="send" type="submit" aria-label="Send">
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+              <path
+                d="M4 12h13M11 6l6 6-6 6"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+        </form>
+
+        <div id="model" class="model" hidden>
+          <span id="model-text">Speech model not installed &mdash; typing still works.</span>
+          <button id="model-get" class="link" type="button">Download</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- The file tag. Same bundle, shown only when the window asks for it
+         with ?view=tag, so there is no second Vite entry to keep in step. -->
+    <aside class="tag" hidden>
+      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+        <path d="M5 3h9l5 5v13H5z" fill="#8b90b8" stroke="#2b2b31" stroke-width="1.8"
+              stroke-linejoin="round" />
+        <path d="M14 3v5h5" fill="none" stroke="#2b2b31" stroke-width="1.8"
+              stroke-linejoin="round" />
+      </svg>
+      <span id="tag-name">file</span>
+    </aside>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -1,0 +1,119 @@
+{
+  "canvas": [
+    221,
+    217
+  ],
+  "fps": 10,
+  "clip_fps": {
+    "thinking": 3,
+    "sleepy": 4
+  },
+  "loop": [
+    "thinking"
+  ],
+  "clips": {
+    "fetch": {
+      "frames": [
+        "fetch_01.png",
+        "fetch_02.png",
+        "fetch_03.png",
+        "fetch_04.png",
+        "fetch_05.png",
+        "fetch_06.png",
+        "fetch_07.png",
+        "fetch_08.png",
+        "fetch_09.png",
+        "fetch_10.png",
+        "fetch_11.png",
+        "fetch_12.png",
+        "fetch_13.png",
+        "fetch_14.png",
+        "fetch_15.png",
+        "fetch_16.png",
+        "fetch_17.png",
+        "fetch_18.png",
+        "fetch_19.png"
+      ],
+      "baselines": [
+        199,
+        199,
+        199,
+        199,
+        195,
+        200,
+        199,
+        190,
+        199,
+        199,
+        null,
+        null,
+        199,
+        199,
+        199,
+        199,
+        199,
+        199,
+        199
+      ],
+      "split": 12
+    },
+    "thinking": {
+      "frames": [
+        "thinking_01.png",
+        "thinking_02.png",
+        "thinking_03.png",
+        "thinking_04.png"
+      ],
+      "baselines": [
+        199,
+        199,
+        199,
+        199
+      ]
+    },
+    "sleepy": {
+      "frames": [
+        "sleepy_01.png",
+        "sleepy_02.png",
+        "sleepy_03.png",
+        "sleepy_04.png",
+        "sleepy_05.png",
+        "sleepy_06.png",
+        "sleepy_07.png",
+        "sleepy_08.png",
+        "sleepy_09.png",
+        "sleepy_10.png",
+        "sleepy_11.png",
+        "sleepy_12.png"
+      ],
+      "baselines": [
+        199,
+        199,
+        199,
+        199,
+        199,
+        199,
+        199,
+        199,
+        199,
+        199,
+        199,
+        199
+      ]
+    },
+    "rest": {
+      "frames": [
+        "rest_01.png"
+      ],
+      "baselines": [
+        199
+      ]
+    }
+  },
+  "cat_anchor": [
+    86,
+    48
+  ],
+  "cat_baseline": 199,
+  "source": "filefetching / thinking / sleepy sequences"
+}

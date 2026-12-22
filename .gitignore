@@ -21,6 +21,21 @@ Thumbs.db
 desktop.ini
 .DS_Store
 
+# Secrets. The cloud brain reads GEMINI_API_KEY from the environment or from a
+# local .env; neither ever belongs in the repository. Listed before anything
+# else here because an untracked .env is only one `git add .` away from being
+# a committed key.
+.env
+.env.*
+!.env.example
+
 # Benchmark run output. The datasets are committed; results are not -- they are
 # machine- and run-specific, and a stale one would read as current.
 digipet-app/src-tauri/benchmarks/voice_results_*.json
+# Intent-benchmark output, same reasoning. The keyword baseline is
+# deterministic and regenerates in under a second, and its numbers are quoted
+# in INTENT_BENCHMARK.md; model results depend on the machine that ran them.
+digipet-app/src-tauri/benchmarks/intent_results_*.json
+
+# Generated knowledge graph; rebuild with /graphify. Records local paths.
+graphify-out/

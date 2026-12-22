@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use super::clarify::{self, Candidate, Pending, Resolution};
 use super::command::Intent;
-use super::errors::AgentError;
+use super::errors::{AgentError, ToolError};
+use super::mock;
 use super::models::CreateDeliveryArgs;
 use super::models::{
     AgentAction, AgentContext, AgentOutcome, ToolCall, ToolResultSummary, TurnRecord,
@@ -92,6 +93,51 @@ fn option_labels(candidates: &[Candidate]) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Ask for the next action, under the rule that keeps file choice in Rust.
+///
+/// **A provider is consulted once per request, for the opening action, and is
+/// shown the request and nothing else.** Every later decision -- which
+/// candidate, whether to ask, whether to deliver -- is made by the
+/// deterministic follow-up in `mock.rs`, from the search results the router
+/// produced. No model ever sees a candidate name, a `file_id` or a result.
+///
+/// This used to be each provider's own business. `CloudLlmProvider` honoured
+/// it by delegating locally once there was history; `OllamaProvider` did not,
+/// and rendered every candidate into the prompt as `name (id: ...)`. On the
+/// frozen intent cases that is how qwen3:1.7b delivered the wrong resume with
+/// the ranking correct: `latest_delivers_the_newest_match` shows the ranking
+/// putting the right file first, and the model picked another one from the
+/// list. A rule each provider has to remember is a rule the next provider
+/// forgets, so it lives here. The engine and the benchmark harness's shared
+/// `retrieve` both go through this function; nothing else hands a
+/// model-backed provider a context.
+///
+/// Two things are enforced, not one. The context a provider receives is
+/// rebuilt from the request alone, so no history reaches it however the
+/// caller's context was assembled. And the opening action may only *search*
+/// -- or ask, or answer. Every other tool takes an id the provider has never
+/// been shown, so a provider proposing one is fabricating it; that is refused
+/// here as a policy breach rather than left for the router's id lookup to
+/// catch as a miss.
+pub(crate) fn next_action(
+    provider: &dyn AgentProvider,
+    ctx: &AgentContext,
+) -> Result<AgentAction, AgentError> {
+    let Some(last) = ctx.history.last() else {
+        let action = provider.decide(&AgentContext::new(&ctx.request))?;
+        if let AgentAction::ToolCall { call } = &action {
+            if !matches!(call, ToolCall::SearchFiles(_) | ToolCall::SearchProjects(_)) {
+                return Err(AgentError::Tool(ToolError::Rejected(format!(
+                    "{} is not a permitted opening action; only a search is",
+                    call.name().as_str()
+                ))));
+            }
+        }
+        return Ok(action);
+    };
+    Ok(mock::follow_up(&ctx.request, last))
 }
 
 pub struct AgentEngine {
@@ -436,7 +482,7 @@ impl AgentEngine {
         for step in 0..MAX_AGENT_STEPS {
             ctx.step = step;
 
-            let action = match self.provider.decide(&ctx) {
+            let action = match next_action(self.provider.as_ref(), &ctx) {
                 Ok(a) => a,
                 Err(e) => {
                     self.record("provider", "error", e.to_string());

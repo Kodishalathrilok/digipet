@@ -1,185 +1,273 @@
-// digipet spike -- frontend.
+// DigiPet request panel.
 //
-// This layer is a RENDERER ONLY. It receives no mouse events, because the
-// window is permanently WS_EX_TRANSPARENT: all interaction (clicks, dragging,
-// file drops) is handled in Rust by a separate invisible hit-surface window.
+// This layer does NOT render the cat. The cat is drawn by native layered
+// windows from Rust, for a measured reason: a full-work-area transparent
+// WebView2 surface idled at 67% of a core. This window is small, hidden by
+// default, and shown only when the user asks for it or when the microphone
+// opens.
 //
-// The consequence to keep in mind while reading: there are no event handlers
-// here, and there cannot be. Anything that needs a click has to be a real
-// native window.
+// Its whole job is to send a request string to the same production pipeline
+// that voice uses, and to display the real state coming back. There is no
+// demo-only path here -- `agent_request` is the identical call the push-to-talk
+// handler makes once Whisper has produced a transcript.
+//
+// That includes answering a question. When the cat asks which file was meant,
+// the answer goes to `agent_request` like anything else; the engine holds the
+// candidate list and matches against it. This panel never selects a file, and
+// never sees a path -- it shows names and forwards text.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
-type Rect = { x: number; y: number; w: number; h: number };
-type SpritePayload = { w: number; h: number; rgba: number[] };
-type PosPayload = { x: number; y: number };
-type DropPayload = { paths: string[]; x: number; y: number };
-type RenderConfig = { effects: boolean; dirty_rect: boolean };
+type Activity =
+  | "idle"
+  | "listening"
+  | "thinking"
+  | "searching"
+  | "answering"
+  | "asking"
+  | "delivering"
+  | "success"
+  | "error";
 
-const canvas = document.getElementById("stage") as HTMLCanvasElement;
-const ctx = canvas.getContext("2d", { alpha: true })!;
-const hud = document.getElementById("hud") as HTMLDivElement;
+type ActivityPayload = {
+  activity: Activity;
+  label: string;
+  detail: string;
+};
 
-let work: Rect = { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
-let sprite: ImageBitmap | null = null;
-let spriteW = 0;
-let spriteH = 0;
+/** Mirrors `AgentOutcome` in `agent/models.rs`, which is internally tagged
+ *  with `outcome` and SCREAMING_SNAKE_CASE names. */
+type AgentOutcome =
+  | { outcome: "DELIVERING"; delivery_id: string; file_name: string; message: string }
+  | { outcome: "NEEDS_CLARIFICATION"; message: string; options: string[] }
+  | { outcome: "RESPONDED"; message: string }
+  | { outcome: "FAILED"; message: string };
 
-// Position in *screen* coordinates, pushed from Rust, which owns it.
-let petX = 0;
-let petY = 0;
+/** Mirrors `ModelState` in `voice/model.rs`, tagged with `state`. */
+type ModelState =
+  | { state: "MISSING" }
+  | { state: "INCOMPLETE"; bytes: number }
+  | { state: "INVALID"; reason: string }
+  | { state: "DOWNLOADING"; received: number; total: number }
+  | { state: "READY"; bytes: number };
 
-let cfg: RenderConfig = { effects: true, dirty_rect: false };
-// Position is interpolated toward the last value Rust sent, so the event rate
-// can drop well below the frame rate without the walk looking stepped.
-let targetX = 0;
-let targetY = 0;
-let prevDrawRect: [number, number, number, number] | null = null;
+/** Mirrors `ModelStatus` in `voice/model.rs`. */
+type ModelStatus = {
+  model: { name: string; file_name: string; approx_bytes: number };
+  directory: string;
+  state: ModelState;
+};
 
-let flashUntil = 0;
-let lastDrop: string[] = [];
-let frames = 0;
-let fps = 0;
-let lastFpsAt = performance.now();
+/** What the panel is doing. `WAITING_FOR_CLARIFICATION` is the state whose
+ *  absence was the bug: without it the panel had no idea the next thing typed
+ *  was an answer rather than a new request. */
+type PanelState =
+  | "IDLE"
+  | "SUBMITTING"
+  | "WAITING_FOR_CLARIFICATION"
+  | "COMPLETED"
+  | "ERROR";
 
-function resize() {
-  // The window is sized in physical pixels by Rust. Match the backing store to
-  // devicePixelRatio so the sprite is not resampled at 125%/150% scaling.
-  const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.round(window.innerWidth * dpr);
-  canvas.height = Math.round(window.innerHeight * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-}
-window.addEventListener("resize", resize);
+// This bundle serves two windows. The thought bubble is the main one; the file
+// tag is the same code with `?view=tag`, which avoids a second Vite entry point
+// that would have to be kept in step with this one.
+const IS_TAG = new URLSearchParams(location.search).get("view") === "tag";
 
-async function boot() {
-  resize();
-
-  work = await invoke<Rect>("get_work_area");
-  cfg = await invoke<RenderConfig>("get_render_config");
-
-  const s = await invoke<SpritePayload>("get_sprite");
-  spriteW = s.w;
-  spriteH = s.h;
-  const bytes = new Uint8ClampedArray(s.rgba);
-  const img = new ImageData(bytes, s.w, s.h);
-  sprite = await createImageBitmap(img);
-
-  await listen<PosPayload>("pet:pos", (e) => {
-    targetX = e.payload.x;
-    targetY = e.payload.y;
-    if (petX === 0 && petY === 0) {
-      petX = targetX;
-      petY = targetY;
-    }
+if (IS_TAG) {
+  document.body.classList.add("view-tag");
+  const tag = document.querySelector<HTMLElement>(".tag")!;
+  const tagName = document.getElementById("tag-name") as HTMLSpanElement;
+  void listen<string>("digipet://tag", (e) => {
+    tagName.textContent = e.payload;
+    // Restart the entrance each time, so a second delivery hops again rather
+    // than silently swapping the text.
+    tag.hidden = true;
+    void tag.offsetWidth;
+    tag.hidden = false;
   });
-
-  await listen<DropPayload>("pet:drop", async (e) => {
-    flashUntil = performance.now() + 700;
-    lastDrop = e.payload.paths;
-    // The confirmation lives in Rust because it needs a real, clickable
-    // window -- this overlay cannot receive a click by construction.
-    const report = await invoke<{ path: string; ok: boolean; detail: string }[]>(
-      "confirm_and_recycle",
-      { paths: e.payload.paths },
-    );
-    console.log("recycle result", report);
-    lastDrop = report.map((r) => `${r.ok ? "OK " : "NO "} ${r.detail}`);
-  });
-
-  requestAnimationFrame(draw);
+} else {
+  runBubble();
 }
 
-function draw(now: number) {
-  frames++;
-  if (now - lastFpsAt >= 1000) {
-    fps = Math.round((frames * 1000) / (now - lastFpsAt));
-    frames = 0;
-    lastFpsAt = now;
-  }
+function runBubble() {
+const panel = document.querySelector<HTMLElement>(".bubble")!;
+const labelEl = document.getElementById("label") as HTMLSpanElement;
+const detailEl = document.getElementById("detail") as HTMLParagraphElement;
+const listEl = document.getElementById("candidates") as HTMLOListElement;
+const form = document.getElementById("form") as HTMLFormElement;
+const input = document.getElementById("request") as HTMLInputElement;
+const send = document.getElementById("send") as HTMLButtonElement;
+const closeBtn = document.getElementById("close") as HTMLButtonElement;
+const modelRow = document.getElementById("model") as HTMLDivElement;
+const modelText = document.getElementById("model-text") as HTMLSpanElement;
+const modelGet = document.getElementById("model-get") as HTMLButtonElement;
 
-  // Ease toward the last position Rust reported. At 60Hz events this is a
-  // no-op; at lower rates it hides the coarser update interval.
-  petX += (targetX - petX) * 0.35;
-  petY += (targetY - petY) * 0.35;
+const ASK_PLACEHOLDER = "which one? name it, or “the second one”…";
+const IDLE_PLACEHOLDER = "get my resume…";
 
-  if (cfg.dirty_rect && prevDrawRect) {
-    // Clear only what was painted last frame. The pet plus its glow occupies a
-    // small fraction of a 1920x1080 work area, so clearing the whole canvas
-    // every frame is almost entirely wasted work.
-    const [dx, dy, dw, dh] = prevDrawRect;
-    ctx.clearRect(dx, dy, dw, dh);
-  } else {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-  }
+let state: PanelState = "IDLE";
 
-  if (sprite) {
-    // Screen coords -> window-local coords.
-    const x = petX - work.x;
-    const y = petY - work.y;
-    const flashing = now < flashUntil;
-
-    // --- effects that deliberately bleed OUTSIDE the silhouette -------------
-    // This is the whole reason the architecture splits rendering from
-    // hit-testing. A region-clipped window could not draw any of this. None
-    // of it is clickable, because the hit surface is a separate window with a
-    // hard-thresholded mask of the body only.
-    const cx = x + spriteW / 2;
-    const cy = y + spriteH / 2;
-    // Remember the painted area (sprite plus glow radius) for the next clear.
-    const pad = cfg.effects ? spriteW * 1.6 : 8;
-    prevDrawRect = [cx - pad, cy - pad, pad * 2, pad * 2];
-    const pulse = 0.5 + 0.5 * Math.sin(now / 400);
-    if (cfg.effects) {
-    const glowR = spriteW * (flashing ? 1.5 : 0.95 + 0.1 * pulse);
-    const glow = ctx.createRadialGradient(cx, cy, spriteW * 0.2, cx, cy, glowR);
-    const tint = flashing ? "255,170,60" : "90,220,160";
-    glow.addColorStop(0, `rgba(${tint},${flashing ? 0.5 : 0.22})`);
-    glow.addColorStop(1, `rgba(${tint},0)`);
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(cx, cy, glowR, 0, Math.PI * 2);
-    ctx.fill();
-
-    // A few sparks trailing well past the body, same point.
-    for (let i = 0; i < 7; i++) {
-      const t = (now / 900 + i / 7) % 1;
-      const a = (1 - t) * (flashing ? 0.9 : 0.35);
-      const px = cx - spriteW * 0.55 - t * spriteW * 0.9;
-      const py = cy - Math.sin(t * Math.PI * 2 + i) * spriteH * 0.45;
-      ctx.fillStyle = `rgba(${tint},${a})`;
-      ctx.beginPath();
-      ctx.arc(px, py, 3 + 4 * (1 - t), 0, Math.PI * 2);
-      ctx.fill();
-    }
-    }
-
-    // --- the dragon itself --------------------------------------------------
-    ctx.drawImage(sprite, x, y);
-    if (flashing) {
-      // Tint only where the sprite is, using it as its own mask.
-      ctx.save();
-      ctx.globalCompositeOperation = "source-atop";
-      ctx.fillStyle = "rgba(255,180,60,0.75)";
-      ctx.fillRect(x, y, spriteW, spriteH);
-      ctx.restore();
-    }
-  }
-
-  if (hud.style.display !== "none") {
-    hud.textContent =
-      `pos ${petX},${petY}  fps ${fps}  dpr ${window.devicePixelRatio}\n` +
-      `win ${window.innerWidth}x${window.innerHeight}  work ${work.w}x${work.h}\n` +
-      (lastDrop.length ? lastDrop.join("\n") : "no drops yet");
-  }
-
-  requestAnimationFrame(draw);
+function setState(next: PanelState) {
+  state = next;
+  panel.dataset.state = next;
+  const waiting = next === "WAITING_FOR_CLARIFICATION";
+  input.placeholder = waiting ? ASK_PLACEHOLDER : IDLE_PLACEHOLDER;
+  send.title = waiting ? "Answer" : "Send";
+  send.disabled = next === "SUBMITTING";
+  input.disabled = next === "SUBMITTING";
 }
 
-// Debug HUD via ?hud=1, since there is no way to click a toggle.
-if (new URLSearchParams(location.search).has("hud")) {
-  hud.style.display = "block";
+/** Show the candidates the backend offered, numbered so "the second one" is a
+ *  thing the user can actually say. Names only -- never paths. */
+function showCandidates(options: string[]) {
+  listEl.replaceChildren(
+    ...options.map((name, i) => {
+      const li = document.createElement("li");
+      // The label may already carry a folder ("Resume.pdf — Downloads") where
+      // the backend found the name alone would not identify one file.
+      li.textContent = name;
+      // Clicking is a shortcut for typing the name; it goes through the same
+      // request path, so the backend still does the selecting.
+      li.tabIndex = 0;
+      // Submit the position, not the label. Two files can share a display
+      // name -- once DigiPet has delivered anything, the copy and the original
+      // both read "Resume.pdf" -- and a position cannot be ambiguous.
+      const choice = String(i + 1);
+      li.addEventListener("click", () => void submit(choice));
+      li.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          void submit(choice);
+        }
+      });
+      return li;
+    }),
+  );
+  listEl.hidden = options.length === 0;
 }
 
-boot().catch((e) => console.error("boot failed", e));
+function clearCandidates() {
+  listEl.replaceChildren();
+  listEl.hidden = true;
+}
+
+// --- requests ------------------------------------------------------------
+
+async function submit(request: string) {
+  if (!request.trim() || state === "SUBMITTING") return;
+  const wasWaiting = state === "WAITING_FOR_CLARIFICATION";
+  setState("SUBMITTING");
+  detailEl.textContent = wasWaiting ? "Checking that…" : "Working on it…";
+  try {
+    // The same command the voice path reaches after transcription. When a
+    // question is outstanding the engine matches this against the candidates
+    // it is already holding; when none is, it is an ordinary new request.
+    const outcome = await invoke<AgentOutcome>("agent_request", { request });
+
+    if (outcome.outcome === "NEEDS_CLARIFICATION") {
+      showCandidates(outcome.options);
+      detailEl.textContent = outcome.message;
+      setState("WAITING_FOR_CLARIFICATION");
+      input.value = "";
+      input.focus();
+      return;
+    }
+
+    clearCandidates();
+    detailEl.textContent = outcome.message;
+    setState(outcome.outcome === "FAILED" ? "ERROR" : "COMPLETED");
+    input.value = "";
+    input.focus();
+  } catch (e) {
+    clearCandidates();
+    detailEl.textContent = String(e);
+    setState("ERROR");
+  }
+}
+
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  void submit(input.value);
+});
+
+// Escape hides the panel -- the same thing Ctrl+Shift+F does, but reachable
+// without letting go of the keyboard.
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") void getCurrentWindow().hide();
+});
+
+closeBtn.addEventListener("click", () => void getCurrentWindow().hide());
+
+// --- real application state ----------------------------------------------
+
+void listen<ActivityPayload>("digipet://activity", (e) => {
+  const { activity, label, detail } = e.payload;
+  panel.dataset.activity = activity;
+  labelEl.textContent = label;
+  if (detail) detailEl.textContent = detail;
+
+  // Voice can reach a question too, and when it does the panel has to enter
+  // the same waiting state that typing produces -- otherwise a spoken request
+  // that ends in "which one?" leaves the box in new-request mode.
+  if (activity === "asking") {
+    setState("WAITING_FOR_CLARIFICATION");
+  } else if (
+    state === "WAITING_FOR_CLARIFICATION" &&
+    (activity === "delivering" || activity === "success" || activity === "error")
+  ) {
+    clearCandidates();
+    setState(activity === "error" ? "ERROR" : "COMPLETED");
+  }
+});
+
+// --- where the thought trail points --------------------------------------
+
+// The bubble is clamped inside the screen, so near an edge its left corner is
+// no longer over the cat. Rust says where the head is; the puffs move to suit.
+void listen<number>("digipet://bubble-anchor", (e) => {
+  const puffs = document.querySelector<HTMLElement>(".puffs");
+  if (puffs) puffs.style.paddingLeft = `${Math.round(e.payload)}px`;
+});
+
+// --- speech model --------------------------------------------------------
+
+async function refreshModel() {
+  try {
+    const status = await invoke<ModelStatus | null>("voice_model_status");
+    if (!status || status.state.state === "READY") {
+      modelRow.hidden = true;
+      return;
+    }
+    modelRow.hidden = false;
+    const mb = Math.round(status.model.approx_bytes / 1e6);
+    modelText.textContent =
+      status.state.state === "DOWNLOADING"
+        ? "Downloading speech model…"
+        : `Speech model (${status.model.name}, ~${mb} MB) not installed — typing still works.`;
+    modelGet.disabled = status.state.state === "DOWNLOADING";
+  } catch {
+    // Voice unavailable entirely. Typing is unaffected, so say nothing here
+    // rather than showing an error the user cannot act on.
+    modelRow.hidden = true;
+  }
+}
+
+modelGet.addEventListener("click", async () => {
+  modelGet.disabled = true;
+  modelText.textContent = "Downloading speech model…";
+  try {
+    await invoke("voice_model_download");
+    modelText.textContent = "Speech model installed.";
+    setTimeout(() => void refreshModel(), 1500);
+  } catch (e) {
+    modelText.textContent = `Download failed: ${e}`;
+    modelGet.disabled = false;
+  }
+});
+
+setState("IDLE");
+void refreshModel();
+input.focus();
+}

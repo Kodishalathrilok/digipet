@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::command;
+use crate::agent::engine::next_action;
 use crate::agent::errors::AgentError;
 use crate::agent::mock::MockAgentProvider;
 use crate::agent::models::{AgentAction, AgentContext, ToolCall, ToolResultSummary, TurnRecord};
@@ -91,7 +92,14 @@ pub fn retrieve(
     // to tell "the model answered badly" from "the model was never reached",
     // and once the failure is flattened to a message that distinction can only
     // be recovered by matching on prose.
-    let first = provider.decide(&ctx);
+    //
+    // Both decisions go through `engine::next_action`, the rule the product
+    // runs under: the provider reads the request once, and the follow-up is
+    // Rust. Calling `provider.decide` directly here is what let the qwen3 run
+    // hand a model the candidate list -- the benchmark measured a pipeline
+    // the shipped engine does not have, and scored the model for choices it
+    // should never have been asked to make.
+    let first = next_action(provider, &ctx);
 
     // The same constraint check `AgentEngine::run` applies, at the same point
     // in the sequence. Without it this measures a pipeline the product does
@@ -116,7 +124,7 @@ pub fn retrieve(
     };
     ctx.history.push(TurnRecord { call, summary });
 
-    match provider.decide(&ctx) {
+    match next_action(provider, &ctx) {
         Ok(AgentAction::ToolCall {
             call: ToolCall::CreateDeliveryJob(args),
         }) => {

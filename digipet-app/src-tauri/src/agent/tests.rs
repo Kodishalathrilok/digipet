@@ -601,28 +601,31 @@ impl AgentProvider for BrokenLoopProvider {
     }
 }
 
+/// It does not run forever because it is never asked twice.
+///
+/// This used to assert that the engine caught the repeat on the second
+/// identical call. Since `engine::next_action` a provider answers only the
+/// opening move and the follow-up is deterministic Rust, so a provider has no
+/// second turn in which to repeat itself. The threat this guarded -- a model
+/// burning the step budget -- is now closed structurally, and the assertion is
+/// the stronger one: one search, then a reply, not a stopped loop.
 #[test]
-fn an_identical_repeat_is_stopped() {
+fn a_repeating_provider_gets_one_turn() {
     let h = harness("agent-loop");
     let router = ToolRouter::new(h.db.clone(), h.delivery.clone());
     let engine = AgentEngine::new(std::sync::Arc::new(BrokenLoopProvider), router);
     match engine.handle("anything") {
-        // Compared against the error's own text rather than a copy of it, so
-        // rewording the message stays a one-line change.
-        AgentOutcome::Failed { message } => {
-            assert_eq!(message, super::errors::AgentError::Looping.to_string())
-        }
-        other => panic!("a loop must be stopped, got {other:?}"),
+        AgentOutcome::Responded { .. } => {}
+        other => panic!("one search and a local reply, got {other:?}"),
     }
-    // It stopped at the repeat, not by exhausting the budget.
     assert_eq!(
         engine
             .audit_trail()
             .iter()
             .filter(|e| e.tool == "search_files")
             .count(),
-        2,
-        "the loop should be caught on the second identical call"
+        1,
+        "the provider must be consulted once, for the opening action only"
     );
 }
 
@@ -643,25 +646,26 @@ impl AgentProvider for WanderingProvider {
     }
 }
 
+/// Same reasoning as `a_repeating_provider_gets_one_turn`: a provider that
+/// would vary its calls forever is asked once. `MAX_AGENT_STEPS` and the
+/// repeat check remain in `engine.rs` as a backstop on the deterministic
+/// follow-up, but no provider can reach them any more.
 #[test]
-fn a_wandering_provider_hits_the_step_limit() {
+fn a_wandering_provider_gets_one_turn() {
     let h = harness("agent-wander");
     let router = ToolRouter::new(h.db.clone(), h.delivery.clone());
     let engine = AgentEngine::new(std::sync::Arc::new(WanderingProvider), router);
     match engine.handle("anything") {
-        AgentOutcome::Failed { message } => {
-            assert!(message.contains("too many steps"), "{message}")
-        }
-        other => panic!("{other:?}"),
+        AgentOutcome::Responded { .. } => {}
+        other => panic!("one search and a local reply, got {other:?}"),
     }
-    // And it is auditable: one entry per attempted step.
     assert_eq!(
         engine
             .audit_trail()
             .iter()
             .filter(|e| e.tool == "search_files")
             .count(),
-        MAX_AGENT_STEPS
+        1
     );
 }
 
